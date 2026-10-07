@@ -1,0 +1,37 @@
+From 1e63bf1bfea5958b82647fc2684c9e860d111400 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 7 Oct 2026 20:28:55 +0200
+Subject: [PATCH] cmake: look up ur_processor.sh instead of hard-coding its
+ path
+
+The UniRec field generator was always run from
+/usr/bin/nemea/ur_processor.sh on the build host. In cross builds
+(e.g. OpenWrt) the script is staged elsewhere and the build host may
+not have Nemea installed at all.
+
+Look the script up with find_program(), keeping /usr/bin/nemea as a
+search path, so that the location can be overridden with
+-DUR_PROCESSOR=<path>.
+
+Upstream-Status: Pending
+---
+ src/plugins/CMakeLists.txt | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+--- a/src/plugins/CMakeLists.txt
++++ b/src/plugins/CMakeLists.txt
+@@ -15,8 +15,13 @@ if(ENABLE_NEMEA OR ENABLE_OUTPUT_UNIREC)
+ 		${OUTPUT_DIR}/fields.h
+ 	)
+ 
++	find_program(UR_PROCESSOR ur_processor.sh
++		PATHS /usr/bin/nemea
++		REQUIRED
++	)
++
+ 	execute_process(
+-		COMMAND /usr/bin/nemea/ur_processor.sh -i ${CMAKE_CURRENT_SOURCE_DIR} -o ${OUTPUT_DIR}
++		COMMAND ${UR_PROCESSOR} -i ${CMAKE_CURRENT_SOURCE_DIR} -o ${OUTPUT_DIR}
+ 		WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+ 		RESULT_VARIABLE SCRIPT_RESULT
+ 	)

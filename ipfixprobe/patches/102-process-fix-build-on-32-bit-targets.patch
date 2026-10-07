@@ -1,0 +1,45 @@
+From e010662f29b8d1644aa44fcb793bf069382be6bd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 7 Oct 2026 20:55:12 +0200
+Subject: [PATCH] process: fix build on 32-bit targets
+
+On 32-bit targets size_t is not the same type as uint64_t or unsigned
+long, which breaks the build in two places:
+
+- tlsParser: quic_get_variable_length() takes the offset as uint64_t&,
+  but parse_quic_user_agent() passes a size_t, so the reference cannot
+  bind. Declares the offset as uint64_t.
+- tls: std::min() is called with a size_t and an unsigned long literal,
+  so template argument deduction fails. Uses std::min<size_t> instead.
+
+Upstream-Status: Pending
+---
+ src/plugins/process/common/tlsParser/tls_parser.cpp | 2 +-
+ src/plugins/process/tls/src/tls.cpp                 | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+--- a/src/plugins/process/common/tlsParser/tls_parser.cpp
++++ b/src/plugins/process/common/tlsParser/tls_parser.cpp
+@@ -526,7 +526,7 @@ void TLSParser::parse_quic_user_agent(
+ 		= quic_transport_parameters_begin + extension_length;
+ 	for (const uint8_t* parameter = quic_transport_parameters_begin;
+ 		 parameter < quic_transport_parameters_end;) {
+-		size_t offset = 0UL;
++		uint64_t offset = 0UL;
+ 		const size_t parameter_id = quic_get_variable_length(parameter, offset);
+ 		const size_t parameter_length = quic_get_variable_length(parameter, offset);
+ 		if (parameter + offset + parameter_length > quic_transport_parameters_end) {
+--- a/src/plugins/process/tls/src/tls.cpp
++++ b/src/plugins/process/tls/src/tls.cpp
+@@ -307,9 +307,9 @@ static std::string get_ja4_string(const
+ 
+ 	const char sni_label = parser.get_server_names().empty() ? 'i' : 'd';
+ 
+-	const uint8_t ciphers_count = std::min(parser.get_cipher_suits().size(), 99UL);
++	const uint8_t ciphers_count = std::min<size_t>(parser.get_cipher_suits().size(), 99);
+ 
+-	const uint8_t extension_count = std::min(parser.get_extensions().size(), 99UL);
++	const uint8_t extension_count = std::min<size_t>(parser.get_extensions().size(), 99);
+ 
+ 	const auto alpn_label = get_alpn_label(parser);
+ 

@@ -19,6 +19,7 @@ USE_PROCD=1
 
 NAME=ipfixprobe
 PROG=/usr/bin/ipfixprobe
+PLUGIN_DIR=/usr/lib/ipfixprobe
 
 validate_section_ipfixprobe()
 {
@@ -27,12 +28,15 @@ validate_section_ipfixprobe()
         'interfaces:list(string)' \
         'plugins:list(string)' \
         'split_biflow:bool:0' \
+        'output:or("ipfix","unirec"):ipfix' \
         'ipfix_host:host:127.0.0.1' \
         'ipfix_port:port:4739' \
         'ipfix_udp:bool:1' \
         'ipfix_mtu:uinteger:1452' \
-        'link:uinteger' \
-        'dir:uinteger' \
+        'unirec_ifc:string' \
+        'unirec_plugins:string' \
+        'link:uinteger:0' \
+        'dir:uinteger:0' \
         'active_timeout:uinteger:300' \
         'inactive_timeout:uinteger:30' \
         'raw_blocks:uinteger:2' \
@@ -55,7 +59,15 @@ handle_interface() {
 
 handle_plugins() {
     local plugin="$1"
+    local name="${plugin%%;*}"
+
+    if [ ! -f "$PLUGIN_DIR/process/libipfixprobe-process-$name.so" ]; then
+        logger -p daemon.warn -t ipfixprobe "profile $PROFILE: process plugin $name is not installed, skipping"
+        return
+    fi
+
     procd_append_param command -p "$plugin"
+    UNIREC_GROUP="${UNIREC_GROUP:+$UNIREC_GROUP,}$name"
 }
 
 ipfixprobe_profile()
@@ -74,6 +86,13 @@ ipfixprobe_profile()
       logger -p daemon.notice -t ipfixprobe "ipfixprobe profile $PROFILE enabled"
    fi
 
+   if [ ! -f "$PLUGIN_DIR/output/libipfixprobe-output-$output.so" ]; then
+      logger -p daemon.err -t ipfixprobe "profile $PROFILE: output plugin $output is not installed (install ipfixprobe-output-$output)"
+      return 1
+   fi
+
+   local UDP_PARAM="" SPLIT_PARAM="" UNIREC_GROUP="" PLUGINS_PARAM=""
+
    procd_open_instance "$PROFILE"
 
    procd_set_param command "$PROG"
@@ -81,10 +100,23 @@ ipfixprobe_profile()
    config_list_foreach "$PROFILE"  interfaces  handle_interface     "${raw_blocks}" "${raw_packetsinblock}"
    config_list_foreach "$PROFILE"  plugins     handle_plugins       ""
 
-   [ "${ipfix_udp}" -eq 1 ] && UDP_PARAM=";u"
    [ "${split_biflow}" -eq 1 ] && SPLIT_PARAM=";S"
 
-   procd_append_param command -o "ipfix;h=$ipfix_host;p=${ipfix_port};I=${link};d=${dir}$UDP_PARAM;m=${ipfix_mtu}"
+   case "$output" in
+   ipfix)
+      [ "${ipfix_udp}" -eq 1 ] && UDP_PARAM=";u"
+      procd_append_param command -o "ipfix;h=$ipfix_host;p=${ipfix_port};I=${link};d=${dir}$UDP_PARAM;m=${ipfix_mtu}"
+      ;;
+   unirec)
+      # Without an explicit mapping, export all plugins to one interface.
+      if [ -n "$unirec_plugins" ]; then
+         PLUGINS_PARAM=";p=$unirec_plugins"
+      elif [ -n "$UNIREC_GROUP" ]; then
+         PLUGINS_PARAM=";p=($UNIREC_GROUP)"
+      fi
+      procd_append_param command -o "unirec;i=${unirec_ifc:-u:ipfixprobe-$PROFILE}$PLUGINS_PARAM;I=${link};d=${dir}"
+      ;;
+   esac
    procd_append_param command -s "cache;s=${cache_size};l=${cache_line};a=${active_timeout};i=${inactive_timeout}$SPLIT_PARAM"
 
    [ "${respawn}" -eq 1 ] && procd_set_param respawn "${respawn_threshold}" "${respawn_timeout}" "${respawn_retry}"

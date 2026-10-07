@@ -3,10 +3,16 @@
 
 # Available options for profiles, 'list' options can be used repeatedly:
 # list interfaces   - list of NIC, e.g., eth0, enp0s1, ...
-# list plugins      - list of plugin names, see 'ipfixprobe -h process' for help
+# list plugins      - list of plugin names, see 'ipfixprobe -h process' for help,
+#                     the quic plugin is provided by the ipfixprobe-plugin-quic package
+#      output       - 'ipfix' to export to an IPFIX collector (default), 'unirec' to export
+#                     UniRec records over a NEMEA libtrap interface (requires ipfixprobe-output-unirec)
 #      ipfix_host   - address of IPFIX collector
 #      ipfix_port   - port of IPFIX collector, default: 4739
 #      ipfix_udp    - 1 to export to IPFIX collector via UDP, 0 via TCP
+#      unirec_ifc     - libtrap interface specifier(s), default: u:ipfixprobe-<profile>
+#      unirec_plugins - plugin-interface mapping, e.g. '(dns,http),tls' for two interfaces,
+#                       default: all enabled plugins exported to one interface
 #      cache_size   - size of flow cache as exponent of 2, default: 1024
 #      cache_line   - size of flow cache line as exponent of 2, default: 4
 #      active_timeout   - active timeout in seconds, default: 300
@@ -37,9 +43,11 @@ config profile 'lan'
 	list plugins 'dnssd;txt'
 	list plugins 'ssdp'
 	list plugins 'tls'
-	list plugins 'quic'
+	option output 'ipfix'
 	option ipfix_host '127.0.0.1'
 	option ipfix_port '4739'
 	option ipfix_udp '1'
 	option link '1'
 	option dir '1'
+	# option output 'unirec'
+	# option unirec_ifc 'u:marmot-flows'

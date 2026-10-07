@@ -1,0 +1,25 @@
+From: Dávid Benko <benko@cesnet.cz>
+Subject: telemetry: do not build with -O3 -Werror
+
+telemetry appends -O3 -Werror to the Release flags.
+
+`-pedantic` together with `-Werror` breaks the build with OpenWrt's
+fortify headers, which use `#include_next` (reported as a GCC extension).
+Keep the warnings, but do not turn them into errors.
+
+`-O3` overrides the optimization level selected by OpenWrt (usually
+`-Os`).
+
+Upstream-Status: Inappropriate [OpenWrt specific]
+---
+--- a/telemetry/CMakeLists.txt
++++ b/telemetry/CMakeLists.txt
+@@ -24,7 +24,7 @@ set(CMAKE_CXX_EXTENSIONS ON)
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
+ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pedantic -Wall -Wextra -Wunused -Wconversion -Wsign-conversion")
+-set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -Werror")
++set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+ set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g -ggdb3")
+ 
+ if (TELEMETRY_ENABLE_TESTS)
