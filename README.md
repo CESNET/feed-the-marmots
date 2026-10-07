@@ -1,0 +1,37 @@
+# Feed the Marmot
+
+OpenWrt package feed for the Marmot system. Contains the required CESNET network monitoring tools.
+
+## Usage
+
+Add the feed to `feeds.conf` (or `feeds.conf.default`) of your OpenWrt buildroot or SDK:
+
+```
+src-git marmot https://github.com/CESNET/feed-the-marmot.git
+```
+
+Then update and install it:
+
+```sh
+./scripts/feeds update marmot
+./scripts/feeds install -a -p marmot
+```
+
+## Packages
+
+| Package | Description |
+|---|---|
+| `ipfixprobe` | IPFIX flow exporter: raw input, IPFIX and text output, flow cache, process plugins |
+| `ipfixprobe-plugin-quic` | QUIC process plugin (requires OpenSSL) |
+| `ipfixprobe-output-unirec` | UniRec output plugin over a NEMEA libtrap interface |
+| `ipfixprobe-input-pcap` | PCAP input plugin |
+| `luci-app-ipfixprobe` | LuCI configuration of ipfixprobe profiles |
+| `libtrap` | NEMEA communication library (built without TLS) |
+| `libunirecxx` | NEMEA UniRec C++ library |
+| `libnemea-common` | NEMEA common data structures library |
+| `nemea-trap-stats` | `trap_stats` tool for libtrap interface statistics |
+| `nemea-framework` | Meta package installing all NEMEA framework packages |
+
+ipfixprobe is configured in `/etc/config/ipfixprobe`. Each profile exports flows either to an IPFIX collector
+(`option output 'ipfix'`) or as UniRec records to a libtrap interface (`option output 'unirec'`,
+e.g. `option unirec_ifc 'u:marmot-flows'`).
