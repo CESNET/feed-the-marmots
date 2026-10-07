@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ipfixprobe
-PKG_VERSION:=0.3
-PKG_SOURCE_DATE=2023-03-17
+PKG_VERSION:=0.4
+PKG_SOURCE_DATE:=2026-10-07
 PKG_RELEASE:=1
 
 PKG_MAINTAINER:=Tomas Cejka <cejkat@cesnet.cz>

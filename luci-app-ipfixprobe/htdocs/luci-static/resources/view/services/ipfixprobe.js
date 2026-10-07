@@ -18,6 +18,7 @@ return view.extend({
 
 		s.tab('main', 'Main options');
 		s.tab('ipfix', 'IPFIX Collector');
+		s.tab('unirec', 'UniRec');
 		s.tab('advanced', 'Advanced options');
 
 		o = s.taboption('main', form.Flag, 'enabled', _('Enabled'));
@@ -32,55 +33,77 @@ return view.extend({
 		o = s.taboption('main', form.DynamicList, 'plugins', _('List of plugins'),
 			_('Enable one or more processing plugins. Plugin with parameters must be entered as a custom string, see manual of ipfixprobe for details - <a href="https://github.com/CESNET/ipfixprobe/" target="_blank">https://github.com/CESNET/ipfixprobe/</a>'));
 		o.rmempty = false;
-		o.value('basic', 'Basic');
+		o.value('basicplus', 'BASICPLUS (extended IP and TCP header fields)');
 		o.value('bstats', 'BSTATS (burst packet stats)');
 		o.value('dns', 'DNS');
 		o.value('dnssd', 'DNS-Service Discovery');
-		o.value('dnssd;txt', 'DNS-Service Discovery with extexded TXT');
+		o.value('dnssd;txt', 'DNS-Service Discovery with extended TXT');
+		o.value('flowhash', 'Flow hash');
 		o.value('http', 'HTTP');
+		o.value('icmp', 'ICMP');
 		o.value('idpcontent', 'IDPCONTENT (initial data packets content)');
+		o.value('mqtt', 'MQTT');
 		o.value('netbios', 'Netbios');
-		o.value('ntp', 'NTP');
+		o.value('osquery', 'OSQuery');
 		o.value('ovpn', 'OpenVPN');
 		o.value('passivedns', 'Passive DNS (dumped DNS data)');
 		o.value('phists', 'PHISTS (packet histograms - payload sizes and interpacket times)');
 		o.value('pstats', 'PSTATS (Per-Packet-Information)');
-		o.value('quic', 'QUIC');
-		o.value('rtsp', 'RTSP');
-		o.value('sip', 'SIP');
+		o.value('quic', 'QUIC (requires ipfixprobe-plugin-quic)');
 		o.value('smtp', 'SMTP');
+		o.value('ssadetector', 'SSA detector (SYN-SYNACK-ACK sequences)');
 		o.value('ssdp', 'SSDP');
 		o.value('tls', 'TLS');
+		o.value('vlan', 'VLAN');
 		o.value('wg', 'WireGuard');
 
 		o = s.taboption('main', form.Flag, 'split_biflow', _('Split biflow'));
 		o.default = '0';
 		o.rmempty = false;
 
+		o = s.taboption('main', form.ListValue, 'output', _('Output'),
+			_('UniRec output requires the ipfixprobe-output-unirec package.'));
+		o.value('ipfix', _('IPFIX collector'));
+		o.value('unirec', _('UniRec (NEMEA libtrap interface)'));
+		o.default = 'ipfix';
+
 		o = s.taboption('ipfix', form.Value, 'ipfix_host', _('IPFIX Collector address'));
+		o.depends('output', 'ipfix');
 		o.datatype = 'host';
 
 		o = s.taboption('ipfix', form.Value, 'ipfix_port', _('IPFIX Collector port'));
+		o.depends('output', 'ipfix');
 		o.datatype = 'port';
 
 		o = s.taboption('ipfix', form.Value, 'ipfix_mtu', _('IPFIX Collector MTU'));
+		o.depends('output', 'ipfix');
 		o.datatype = 'uinteger';
 		o.default = '1452';
 		o.rmempty = false;
 
 		o = s.taboption('ipfix', form.Flag, 'ipfix_udp', _('Use UDP'));
+		o.depends('output', 'ipfix');
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('ipfix', form.Value, 'link', _('Observation ID'), _('Identification of link'));
+		o = s.taboption('main', form.Value, 'link', _('Observation ID'), _('Identification of link'));
 		o.datatype = 'uinteger';
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('ipfix', form.Value, 'dir', _('Interface'), _('Identification of interface'));
+		o = s.taboption('main', form.Value, 'dir', _('Interface ID'), _('Identification of interface'));
 		o.datatype = 'uinteger';
 		o.default = '0';
 		o.rmempty = false;
+
+		o = s.taboption('unirec', form.Value, 'unirec_ifc', _('libtrap interface'),
+			_('libtrap output interface specifier, e.g. <code>u:marmot-flows</code> for a UNIX socket. Several comma-separated interfaces can be used together with a plugin mapping.'));
+		o.depends('output', 'unirec');
+		o.placeholder = 'u:ipfixprobe-<profile>';
+
+		o = s.taboption('unirec', form.Value, 'unirec_plugins', _('Plugin mapping'),
+			_('Plugin-interface mapping, e.g. <code>(dns,http),tls</code> exports DNS and HTTP fields to the first interface and TLS fields to the second one. By default all enabled plugins are exported to one interface.'));
+		o.depends('output', 'unirec');
 
 		o = s.taboption('advanced', form.Value, 'active_timeout', _('Active timeout'),
 			_('Split long flows into at most N seconds flow records.'));
