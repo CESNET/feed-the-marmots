@@ -131,7 +131,11 @@ return view.extend({
 		o.datatype = 'uinteger';
 		o.default = '5';
 
-		o = s.taboption('advanced', form.Flag, 'core', _('Core dumps'));
+		o = s.taboption('advanced', form.Value, 'core', _('Core dump size'),
+			_('Maximum size of a core dump in bytes, 0 disables core dumps.'));
+		o.datatype = 'or(uinteger,"unlimited")';
+		o.value('0', _('Disabled'));
+		o.value('unlimited', _('Unlimited'));
 		o.default = '0';
 
 		return m.render();

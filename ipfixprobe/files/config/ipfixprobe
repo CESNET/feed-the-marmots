@@ -20,7 +20,7 @@
 #      respawn_threshold - timeout in seconds for restarting a service after it closes
 #      respawn_timeout   - max time in seconds to wait for a process respawn to complete
 #      respawn_retry     - max number of attempts to respawn before giving up, 0 means newer stop trying to respawn
-#      core              - size of coredump, '0' - not generate, 'unlimited' - unlimited size
+#      core              - max size of coredump in bytes, 0 - do not generate, unlimited - no limit
 #
 #      enabled           - 1 to enable start daemon instance for that profile, NOTE: if profile is directly specified for start script
 #                         (example: '/etc/init.d/ipfixprobe start wan profileX profileY lan'), this option is ignored

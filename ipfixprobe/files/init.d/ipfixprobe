@@ -43,7 +43,7 @@ validate_section_ipfixprobe()
         'respawn_threshold:uinteger:3600' \
         'respawn_timeout:uinteger:5' \
         'respawn_retry:uinteger:5' \
-        'core:bool:0'
+        'core:or(uinteger,"unlimited"):0'
 }
 
 handle_interface() {
@@ -87,6 +87,7 @@ ipfixprobe_profile()
    procd_append_param command -o "ipfix;h=$ipfix_host;p=${ipfix_port};I=${link};d=${dir}$UDP_PARAM;m=${ipfix_mtu}"
    procd_append_param command -s "cache;s=${cache_size};l=${cache_line};a=${active_timeout};i=${inactive_timeout}$SPLIT_PARAM"
 
+   [ "${respawn}" -eq 1 ] && procd_set_param respawn "${respawn_threshold}" "${respawn_timeout}" "${respawn_retry}"
    procd_set_param limits core="${core}"
    procd_set_param stdout 1
    procd_set_param stderr 1
