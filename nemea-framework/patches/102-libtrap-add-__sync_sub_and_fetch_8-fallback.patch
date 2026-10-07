@@ -1,0 +1,47 @@
+From 2bbc55246d9ccebd1f25f90d90a6934a3ef52547 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 7 Oct 2026 20:25:03 +0200
+Subject: [PATCH] libtrap: add __sync_sub_and_fetch_8 fallback
+
+On 32-bit targets without native 64-bit atomics (e.g. MIPS32), GCC
+emits calls to out-of-line __sync_*_8 functions. libtrap provides
+mutex-based fallbacks for some of them, but ifc_tcpip.c and ifc_tls.c
+also call __sync_sub_and_fetch() on the 64-bit container idx, so
+linking libtrap.so fails with an undefined __sync_sub_and_fetch_8.
+
+Adds the missing fallback.
+
+Upstream-Status: Pending
+---
+ libtrap/src/trap_internal.c | 8 ++++++++
+ libtrap/src/trap_internal.h | 2 ++
+ 2 files changed, 10 insertions(+)
+
+--- a/libtrap/src/trap_internal.c
++++ b/libtrap/src/trap_internal.c
+@@ -143,6 +143,14 @@ uint64_t __sync_add_and_fetch_8(uint64_t
+    return tmp;
+ }
+ 
++uint64_t __sync_sub_and_fetch_8(uint64_t *ptr, uint64_t value)
++{
++   pthread_mutex_lock(&atomic_mutex);
++   uint64_t tmp = *ptr -= value;
++   pthread_mutex_unlock(&atomic_mutex);
++   return tmp;
++}
++
+ uint64_t __sync_and_and_fetch_8(uint64_t *ptr, uint64_t value)
+ {
+    pthread_mutex_lock(&atomic_mutex);
+--- a/libtrap/src/trap_internal.h
++++ b/libtrap/src/trap_internal.h
+@@ -373,6 +373,8 @@ uint64_t __sync_fetch_and_add_8(uint64_t
+ 
+ uint64_t __sync_add_and_fetch_8(uint64_t *ptr, uint64_t value);
+ 
++uint64_t __sync_sub_and_fetch_8(uint64_t *ptr, uint64_t value);
++
+ uint64_t __sync_or_and_fetch_8(uint64_t *ptr, uint64_t value);
+ 
+ uint64_t __sync_and_and_fetch_8(uint64_t *ptr, uint64_t value);

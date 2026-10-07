@@ -1,15 +1,21 @@
 menu "Configuration"
-	depends on PACKAGE_nemea-framework
+	depends on PACKAGE_libtrap
+
+config NEMEA_LIBTRAP_BUFFER_COUNT
+	int "Output interface buffer count"
+	help
+	  Set number of buffers used for sending, default is 50.
+	default 50
 
 config NEMEA_LIBTRAP_BUFFER_SIZE
-   int "Message buffer size"
-   help
-      Set size (in bytes) of libtrap buffer for messages, default is 5000.
-   default 5000
+	int "Message buffer size"
+	help
+	  Set size (in bytes) of libtrap buffer for messages, default is 5000.
+	default 5000
 
 config NEMEA_LIBTRAP_IFC_MAX_CLIENTS
-   int "Output interface max clients"
-   help
-      Set number of clients that can connect to output interface, default is 8.
-   default 8
+	int "Output interface max clients"
+	help
+	  Set number of clients that can connect to output interface, default is 8.
+	default 8
 endmenu

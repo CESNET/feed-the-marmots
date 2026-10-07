@@ -1,0 +1,24 @@
+From b52a4235f63388d7a9841af96479ddece3a5e84e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 7 Oct 2026 20:18:33 +0200
+Subject: [PATCH] libtrap: trap_stats: include string.h
+
+trap_stats.c uses memset(), strdup() and strerror() without including
+<string.h>. glibc pulls it in through other headers, musl does not,
+so the build fails with implicit declaration errors.
+
+Upstream-Status: Pending
+---
+ libtrap/tools/trap_stats.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/libtrap/tools/trap_stats.c
++++ b/libtrap/tools/trap_stats.c
+@@ -49,6 +49,7 @@
+ #include <netdb.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/un.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>

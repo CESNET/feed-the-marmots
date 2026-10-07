@@ -4,89 +4,155 @@ PKG_NAME:=nemea-framework
 PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_URL:=https://github.com/CESNET/nemea-framework.git
-PKG_SOURCE_DATE:=2021-07-29
-PKG_SOURCE_VERSION:=e4cf87e746015e37502508361831ab7209191437
-PKG_MIRROR_HASH:=4b259690d8a53ec3499e2183a025ffa873d2ab93bc76a034c4c4a8d8c2e21785
+PKG_SOURCE_URL:=https://github.com/CESNET/Nemea-Framework.git
+PKG_SOURCE_DATE:=2026-08-24
+PKG_SOURCE_VERSION:=a3fead05d73f4b0335c6d08539682d1d7aa7aaf3
+PKG_MIRROR_HASH:=5f26f5c0c091a146768eb56ad0e52977552df008e256d42a57d00ced65384b89
 
 PKG_MAINTAINER:=Tomas Cejka <cejkat@cesnet.cz>
 PKG_LICENSE:=BSD-3-Clause
+PKG_LICENSE_FILES:=COPYING
 
 PKG_FIXUP:=autoreconf
 PKG_INSTALL:=1
 PKG_BUILD_PARALLEL:=1
 
+PKG_CONFIG_DEPENDS:= \
+	CONFIG_NEMEA_LIBTRAP_BUFFER_COUNT \
+	CONFIG_NEMEA_LIBTRAP_BUFFER_SIZE \
+	CONFIG_NEMEA_LIBTRAP_IFC_MAX_CLIENTS
+
 include $(INCLUDE_DIR)/package.mk
 
-define Package/nemea-framework
+define Package/nemea-framework/Default
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=NEMEA
-  DEPENDS:=+libpthread +librt +libstdcpp +libopenssl
-  TITLE:=NEMEA system libraries
-  URL:=https://github.com/CESNET/nemea-framework
+  URL:=https://github.com/CESNET/Nemea-Framework
 endef
 
-define Package/nemea-framework/description
-  This package contains a system-independent library for the Nemea.
-  It is system for network traffic analysis and anomaly detection.
+define Package/libtrap
+  $(call Package/nemea-framework/Default)
+  SECTION:=libs
+  TITLE:=NEMEA libtrap communication library
 endef
 
-define Package/nemea-framework/config
+define Package/libtrap/description
+  libtrap is the communication library of NEMEA modules. It transfers
+  messages (e.g. UniRec flow records) between modules over UNIX sockets,
+  TCP, files and other interfaces. Built without TLS support.
+endef
+
+define Package/libtrap/config
 	source "$(SOURCE)/Config.in"
 endef
 
-TARGET_CFLAGS += \
-	-ffunction-sections \
-	-fdata-sections
+define Package/libunirecxx
+  $(call Package/nemea-framework/Default)
+  SECTION:=libs
+  DEPENDS:=+libtrap +libstdcpp
+  TITLE:=NEMEA UniRec C++ library
+endef
 
-CONFIGURE_VARS += \
-	ac_cv_linux_vers=$(LINUX_VERSION) \
-	ac_cv_header_libusb_1_0_libusb_h=no \
-	ac_cv_netfilter_can_compile=no
+define Package/libunirecxx/description
+  C++ interface to UniRec records and libtrap interfaces (unirec++).
+endef
+
+define Package/libnemea-common
+  $(call Package/nemea-framework/Default)
+  SECTION:=libs
+  DEPENDS:=+libstdcpp
+  TITLE:=NEMEA common data structures library
+endef
+
+define Package/libnemea-common/description
+  Common data structures (hash tables, prefix trees, ...) used by NEMEA
+  modules.
+endef
+
+define Package/nemea-trap-stats
+  $(call Package/nemea-framework/Default)
+  DEPENDS:=+libtrap
+  TITLE:=NEMEA libtrap interface statistics tool
+endef
+
+define Package/nemea-trap-stats/description
+  trap_stats prints statistics of libtrap interfaces of a running NEMEA
+  module.
+endef
+
+define Package/nemea-framework
+  $(call Package/nemea-framework/Default)
+  DEPENDS:=+libtrap +libunirecxx +libnemea-common +nemea-trap-stats
+  TITLE:=NEMEA system libraries (meta package)
+endef
+
+define Package/nemea-framework/description
+  Meta package that installs all NEMEA framework libraries and tools.
+  NEMEA is a system for network traffic analysis and anomaly detection.
+endef
 
 CONFIGURE_ARGS += \
 	--enable-shared \
 	--enable-static \
+	--disable-silent-rules \
 	--disable-python \
 	--disable-pycommon \
-	--disable-silent-rules \
-	--disable-example \
+	--disable-pytrap \
+	--disable-examples \
 	--disable-tests \
-	LIBS=-lm \
-	--bindir=\$$(bindir)/nemea \
-	--with-build-cc="$(HOSTCC)" \
+	--without-libxml2 \
+	--without-openssl \
+	--with-ifcbuffercount=$(CONFIG_NEMEA_LIBTRAP_BUFFER_COUNT) \
 	--with-ifcbuffersize=$(CONFIG_NEMEA_LIBTRAP_BUFFER_SIZE) \
-	--with-ifcmaxclients=$(CONFIG_NEMEA_LIBTRAP_IFC_MAX_CLIENTS) \
-	--without-libxml2
-
-MAKE_FLAGS += \
-	CCOPT="$(TARGET_CFLAGS) -I$(BUILD_DIR)/linux/include"
+	--with-ifcmaxclients=$(CONFIG_NEMEA_LIBTRAP_IFC_MAX_CLIENTS)
 
 define Build/InstallDev
 	$(INSTALL_DIR) $(2)/bin
-	$(CP) $(PKG_BUILD_DIR)/unirec/ur_processor.sh $(2)/bin/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/unirec/ur_processor.sh $(2)/bin/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/unirec/ur_values.sh $(2)/bin/
 
 	$(INSTALL_DIR) $(1)/usr/include
-	$(CP) $(PKG_INSTALL_DIR)/usr/include/libtrap* $(1)/usr/include/
-	$(INSTALL_DIR) $(1)/usr/include/nemea-common
-	$(CP) $(PKG_INSTALL_DIR)/usr/include/nemea-common* $(1)/usr/include/
-	$(INSTALL_DIR) $(1)/usr/include/unirec/
-	$(CP) $(PKG_INSTALL_DIR)/usr/include/unirec* $(1)/usr/include/
+	$(CP) \
+		$(PKG_INSTALL_DIR)/usr/include/libtrap \
+		$(PKG_INSTALL_DIR)/usr/include/unirec \
+		$(PKG_INSTALL_DIR)/usr/include/unirec++ \
+		$(PKG_INSTALL_DIR)/usr/include/nemea-common \
+		$(1)/usr/include/
 
 	$(INSTALL_DIR) $(1)/usr/lib
 	$(CP) $(PKG_INSTALL_DIR)/usr/lib/lib*.{a,so*} $(1)/usr/lib/
 
 	$(INSTALL_DIR) $(1)/usr/lib/pkgconfig
-	$(CP) $(PKG_INSTALL_DIR)/usr/lib/pkgconfig/*.pc $(1)/usr/lib/pkgconfig
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/pkgconfig/*.pc $(1)/usr/lib/pkgconfig/
+endef
+
+define Package/libtrap/install
+	$(INSTALL_DIR) $(1)/usr/lib
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libtrap.so.* $(1)/usr/lib/
+endef
+
+define Package/libunirecxx/install
+	$(INSTALL_DIR) $(1)/usr/lib
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libunirec++.so.* $(1)/usr/lib/
+endef
+
+define Package/libnemea-common/install
+	$(INSTALL_DIR) $(1)/usr/lib
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libnemea-common.so.* $(1)/usr/lib/
+endef
+
+define Package/nemea-trap-stats/install
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/trap_stats $(1)/usr/bin/
 endef
 
 define Package/nemea-framework/install
-	$(INSTALL_DIR) $(1)/usr/lib
-	$(CP) $(PKG_INSTALL_DIR)/usr/lib/lib*.so* $(1)/usr/lib/
-
-	$(INSTALL_DIR) $(1)/usr/bin/nemea
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/nemea/trap_stats $(1)/usr/bin/nemea/
+	true
 endef
 
+$(eval $(call BuildPackage,libtrap))
+$(eval $(call BuildPackage,libunirecxx))
+$(eval $(call BuildPackage,libnemea-common))
+$(eval $(call BuildPackage,nemea-trap-stats))
 $(eval $(call BuildPackage,nemea-framework))
