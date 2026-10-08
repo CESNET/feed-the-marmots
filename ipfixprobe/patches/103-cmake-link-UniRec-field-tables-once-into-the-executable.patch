@@ -1,0 +1,504 @@
+From cdc23ac7227188478cd6de8db5914edc27d452ed Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Fri, 9 Oct 2026 00:46:49 +0200
+Subject: [PATCH] cmake: link UniRec field tables once into the executable
+
+Each plugin with UniRec support links its own copy of the generated
+UniRec field tables and of libunirec. The plugins are loaded with
+RTLD_LOCAL, so every plugin works with its own ur_field_specs. This
+wastes space and would break as soon as a field is defined at run time,
+because other plugins would not see it.
+
+Links the field tables once into the ipfixprobe executable, which
+exports them (it is linked with --export-dynamic), as UniRec modules
+usually do. Plugins only use the generated header and link libunirec,
+which no longer needs to be linked statically into each plugin when it
+is available as a shared library. Process plugins no longer link
+libtrap, which they do not use directly.
+
+Upstream-Status: Pending
+---
+ src/core/CMakeLists.txt                        | 8 ++++++++
+ src/plugins/CMakeLists.txt                     | 6 ++++++
+ src/plugins/output/unirec/CMakeLists.txt       | 2 +-
+ src/plugins/process/basicplus/CMakeLists.txt   | 3 +--
+ src/plugins/process/bstats/CMakeLists.txt      | 3 +--
+ src/plugins/process/dns/CMakeLists.txt         | 3 +--
+ src/plugins/process/dnssd/CMakeLists.txt       | 3 +--
+ src/plugins/process/flowHash/CMakeLists.txt    | 3 +--
+ src/plugins/process/http/CMakeLists.txt        | 3 +--
+ src/plugins/process/icmp/CMakeLists.txt        | 3 +--
+ src/plugins/process/idpContent/CMakeLists.txt  | 3 +--
+ src/plugins/process/mpls/CMakeLists.txt        | 3 +--
+ src/plugins/process/mqtt/CMakeLists.txt        | 3 +--
+ src/plugins/process/netbios/CMakeLists.txt     | 3 +--
+ src/plugins/process/nettisa/CMakeLists.txt     | 3 +--
+ src/plugins/process/ntp/CMakeLists.txt         | 3 +--
+ src/plugins/process/osquery/CMakeLists.txt     | 3 +--
+ src/plugins/process/ovpn/CMakeLists.txt        | 3 +--
+ src/plugins/process/passiveDns/CMakeLists.txt  | 3 +--
+ src/plugins/process/phists/CMakeLists.txt      | 3 +--
+ src/plugins/process/pstats/CMakeLists.txt      | 3 +--
+ src/plugins/process/quic/CMakeLists.txt        | 3 +--
+ src/plugins/process/rtsp/CMakeLists.txt        | 3 +--
+ src/plugins/process/sip/CMakeLists.txt         | 3 +--
+ src/plugins/process/smtp/CMakeLists.txt        | 3 +--
+ src/plugins/process/ssaDetector/CMakeLists.txt | 3 +--
+ src/plugins/process/ssdp/CMakeLists.txt        | 3 +--
+ src/plugins/process/tls/CMakeLists.txt         | 3 +--
+ src/plugins/process/vlan/CMakeLists.txt        | 3 +--
+ src/plugins/process/wg/CMakeLists.txt          | 3 +--
+ 30 files changed, 42 insertions(+), 55 deletions(-)
+
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index 633b965..68fd52e 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -38,6 +38,14 @@ target_link_libraries(ipfixprobe-core
+ 
+ add_executable(ipfixprobe main.cpp)
+ target_link_libraries(ipfixprobe ${CORE_LIB})
++
++# UniRec field tables generated for all plugins are linked once into the
++# executable and exported, so that the plugins and libunirec share them.
++if(ENABLE_NEMEA OR ENABLE_OUTPUT_UNIREC)
++	target_link_libraries(ipfixprobe
++		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++	)
++endif()
+ target_link_options(ipfixprobe PRIVATE -Wl,--export-dynamic)
+ 
+ set_target_properties(
+diff --git a/src/plugins/CMakeLists.txt b/src/plugins/CMakeLists.txt
+index d854790..a19f246 100644
+--- a/src/plugins/CMakeLists.txt
++++ b/src/plugins/CMakeLists.txt
+@@ -39,4 +39,10 @@ if(ENABLE_NEMEA OR ENABLE_OUTPUT_UNIREC)
+ 	add_dependencies(ipfixprobe-nemea-fields generate_nemea_files)
+ 	target_include_directories(ipfixprobe-nemea-fields PUBLIC ${OUTPUT_DIR})
+ 
++	# The field tables are linked into the ipfixprobe executable, plugins
++	# only use the generated header.
++	add_library(ipfixprobe-nemea-fields-headers INTERFACE)
++	add_dependencies(ipfixprobe-nemea-fields-headers generate_nemea_files)
++	target_include_directories(ipfixprobe-nemea-fields-headers INTERFACE ${OUTPUT_DIR})
++
+ endif()
+diff --git a/src/plugins/output/unirec/CMakeLists.txt b/src/plugins/output/unirec/CMakeLists.txt
+index d8cac12..0c44339 100644
+--- a/src/plugins/output/unirec/CMakeLists.txt
++++ b/src/plugins/output/unirec/CMakeLists.txt
+@@ -16,7 +16,7 @@ target_include_directories(ipfixprobe-output-unirec PRIVATE
+ )
+ 
+ target_link_libraries(ipfixprobe-output-unirec PRIVATE
+-	-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++	ipfixprobe-nemea-fields-headers
+ 	unirec::unirec
+ 	trap::trap
+ )
+diff --git a/src/plugins/process/basicplus/CMakeLists.txt b/src/plugins/process/basicplus/CMakeLists.txt
+index c5ffa58..20ed7bc 100644
+--- a/src/plugins/process/basicplus/CMakeLists.txt
++++ b/src/plugins/process/basicplus/CMakeLists.txt
+@@ -20,9 +20,8 @@ target_include_directories(ipfixprobe-process-basicplus PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-basicplus PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/bstats/CMakeLists.txt b/src/plugins/process/bstats/CMakeLists.txt
+index 0cb5ca7..10c2cc9 100644
+--- a/src/plugins/process/bstats/CMakeLists.txt
++++ b/src/plugins/process/bstats/CMakeLists.txt
+@@ -20,9 +20,8 @@ target_link_libraries(ipfixprobe-process-bstats PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-bstats PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/dns/CMakeLists.txt b/src/plugins/process/dns/CMakeLists.txt
+index 356fbe1..791297c 100644
+--- a/src/plugins/process/dns/CMakeLists.txt
++++ b/src/plugins/process/dns/CMakeLists.txt
+@@ -17,9 +17,8 @@ target_include_directories(ipfixprobe-process-dns PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-dns PRIVATE
+-		-Wl,--whole-archive -Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/dnssd/CMakeLists.txt b/src/plugins/process/dnssd/CMakeLists.txt
+index 49f0997..8ba6368 100644
+--- a/src/plugins/process/dnssd/CMakeLists.txt
++++ b/src/plugins/process/dnssd/CMakeLists.txt
+@@ -17,9 +17,8 @@ target_include_directories(ipfixprobe-process-dnssd PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-dnssd PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/flowHash/CMakeLists.txt b/src/plugins/process/flowHash/CMakeLists.txt
+index cf7a900..fedc767 100644
+--- a/src/plugins/process/flowHash/CMakeLists.txt
++++ b/src/plugins/process/flowHash/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-flowhash PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-flowhash PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/http/CMakeLists.txt b/src/plugins/process/http/CMakeLists.txt
+index b2e59f0..b433070 100644
+--- a/src/plugins/process/http/CMakeLists.txt
++++ b/src/plugins/process/http/CMakeLists.txt
+@@ -17,9 +17,8 @@ target_include_directories(ipfixprobe-process-http PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-http PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/icmp/CMakeLists.txt b/src/plugins/process/icmp/CMakeLists.txt
+index 34b70c3..c7a7168 100644
+--- a/src/plugins/process/icmp/CMakeLists.txt
++++ b/src/plugins/process/icmp/CMakeLists.txt
+@@ -14,9 +14,8 @@ target_include_directories(ipfixprobe-process-icmp PRIVATE ${CMAKE_SOURCE_DIR}/i
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-icmp PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/idpContent/CMakeLists.txt b/src/plugins/process/idpContent/CMakeLists.txt
+index 01d7e23..8e05cd2 100644
+--- a/src/plugins/process/idpContent/CMakeLists.txt
++++ b/src/plugins/process/idpContent/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-idpcontent PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-idpcontent PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/mpls/CMakeLists.txt b/src/plugins/process/mpls/CMakeLists.txt
+index f4eedf3..9373798 100644
+--- a/src/plugins/process/mpls/CMakeLists.txt
++++ b/src/plugins/process/mpls/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-mpls PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-mpls PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/mqtt/CMakeLists.txt b/src/plugins/process/mqtt/CMakeLists.txt
+index 0d74a9f..cafdfed 100644
+--- a/src/plugins/process/mqtt/CMakeLists.txt
++++ b/src/plugins/process/mqtt/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-mqtt PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-mqtt PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/netbios/CMakeLists.txt b/src/plugins/process/netbios/CMakeLists.txt
+index 73d2dff..7dda8e6 100644
+--- a/src/plugins/process/netbios/CMakeLists.txt
++++ b/src/plugins/process/netbios/CMakeLists.txt
+@@ -17,9 +17,8 @@ target_include_directories(ipfixprobe-process-netbios PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-netbios PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/nettisa/CMakeLists.txt b/src/plugins/process/nettisa/CMakeLists.txt
+index a58b7e5..9a1bd8c 100644
+--- a/src/plugins/process/nettisa/CMakeLists.txt
++++ b/src/plugins/process/nettisa/CMakeLists.txt
+@@ -20,9 +20,8 @@ target_link_libraries(ipfixprobe-process-nettisa PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-nettisa PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/ntp/CMakeLists.txt b/src/plugins/process/ntp/CMakeLists.txt
+index 589f9bb..74f8a87 100644
+--- a/src/plugins/process/ntp/CMakeLists.txt
++++ b/src/plugins/process/ntp/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-ntp PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-ntp PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/osquery/CMakeLists.txt b/src/plugins/process/osquery/CMakeLists.txt
+index e41da19..85a4473 100644
+--- a/src/plugins/process/osquery/CMakeLists.txt
++++ b/src/plugins/process/osquery/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-osquery PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-osquery PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/ovpn/CMakeLists.txt b/src/plugins/process/ovpn/CMakeLists.txt
+index 3df3d2a..41fac6f 100644
+--- a/src/plugins/process/ovpn/CMakeLists.txt
++++ b/src/plugins/process/ovpn/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-ovpn PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-ovpn PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/passiveDns/CMakeLists.txt b/src/plugins/process/passiveDns/CMakeLists.txt
+index c03d432..4dd3c7e 100644
+--- a/src/plugins/process/passiveDns/CMakeLists.txt
++++ b/src/plugins/process/passiveDns/CMakeLists.txt
+@@ -17,9 +17,8 @@ target_include_directories(ipfixprobe-process-passivedns PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-passivedns PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/phists/CMakeLists.txt b/src/plugins/process/phists/CMakeLists.txt
+index d0d4bd8..6382f23 100644
+--- a/src/plugins/process/phists/CMakeLists.txt
++++ b/src/plugins/process/phists/CMakeLists.txt
+@@ -20,9 +20,8 @@ target_link_libraries(ipfixprobe-process-phists PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-phists PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/pstats/CMakeLists.txt b/src/plugins/process/pstats/CMakeLists.txt
+index b68c792..0733d21 100644
+--- a/src/plugins/process/pstats/CMakeLists.txt
++++ b/src/plugins/process/pstats/CMakeLists.txt
+@@ -20,9 +20,8 @@ target_link_libraries(ipfixprobe-process-pstats PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-pstats PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/quic/CMakeLists.txt b/src/plugins/process/quic/CMakeLists.txt
+index 6f6b21e..54c2415 100644
+--- a/src/plugins/process/quic/CMakeLists.txt
++++ b/src/plugins/process/quic/CMakeLists.txt
+@@ -25,9 +25,8 @@ target_link_libraries(ipfixprobe-process-quic PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-quic PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/rtsp/CMakeLists.txt b/src/plugins/process/rtsp/CMakeLists.txt
+index dd6bad0..36014b3 100644
+--- a/src/plugins/process/rtsp/CMakeLists.txt
++++ b/src/plugins/process/rtsp/CMakeLists.txt
+@@ -17,9 +17,8 @@ target_include_directories(ipfixprobe-process-rtsp PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-rtsp PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/sip/CMakeLists.txt b/src/plugins/process/sip/CMakeLists.txt
+index 0364c5e..0737365 100644
+--- a/src/plugins/process/sip/CMakeLists.txt
++++ b/src/plugins/process/sip/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-sip PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-sip PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/smtp/CMakeLists.txt b/src/plugins/process/smtp/CMakeLists.txt
+index 6c24510..5401300 100644
+--- a/src/plugins/process/smtp/CMakeLists.txt
++++ b/src/plugins/process/smtp/CMakeLists.txt
+@@ -17,9 +17,8 @@ target_include_directories(ipfixprobe-process-smtp PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-smtp PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/ssaDetector/CMakeLists.txt b/src/plugins/process/ssaDetector/CMakeLists.txt
+index c61bd1e..5cc444c 100644
+--- a/src/plugins/process/ssaDetector/CMakeLists.txt
++++ b/src/plugins/process/ssaDetector/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-ssadetector PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-ssadetector PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/ssdp/CMakeLists.txt b/src/plugins/process/ssdp/CMakeLists.txt
+index 7537139..bd6f7c8 100644
+--- a/src/plugins/process/ssdp/CMakeLists.txt
++++ b/src/plugins/process/ssdp/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-ssdp PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-ssdp PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/tls/CMakeLists.txt b/src/plugins/process/tls/CMakeLists.txt
+index fd6904b..1993b1c 100644
+--- a/src/plugins/process/tls/CMakeLists.txt
++++ b/src/plugins/process/tls/CMakeLists.txt
+@@ -25,9 +25,8 @@ target_link_libraries(ipfixprobe-process-tls PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-tls PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/vlan/CMakeLists.txt b/src/plugins/process/vlan/CMakeLists.txt
+index b2debbe..9c27acc 100644
+--- a/src/plugins/process/vlan/CMakeLists.txt
++++ b/src/plugins/process/vlan/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-vlan PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-vlan PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 
+diff --git a/src/plugins/process/wg/CMakeLists.txt b/src/plugins/process/wg/CMakeLists.txt
+index 96c8832..49f9c11 100644
+--- a/src/plugins/process/wg/CMakeLists.txt
++++ b/src/plugins/process/wg/CMakeLists.txt
+@@ -16,9 +16,8 @@ target_include_directories(ipfixprobe-process-wg PRIVATE
+ 
+ if(ENABLE_NEMEA)
+ 	target_link_libraries(ipfixprobe-process-wg PRIVATE
+-		-Wl,--whole-archive ipfixprobe-nemea-fields -Wl,--no-whole-archive
++		ipfixprobe-nemea-fields-headers
+ 		unirec::unirec
+-		trap::trap
+ 	)
+ endif()
+ 

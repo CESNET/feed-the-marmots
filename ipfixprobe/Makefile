@@ -47,7 +47,7 @@ endef
 
 define Package/ipfixprobe
   $(call Package/ipfixprobe/Default)
-  DEPENDS:=+libstdcpp +libatomic +libunwind +liblz4 +libfuse3 +PACKAGE_ipfixprobe-output-unirec:libtrap
+  DEPENDS:=+libstdcpp +libatomic +libunwind +liblz4 +libfuse3 +PACKAGE_ipfixprobe-output-unirec:libunirec
   TITLE:=IPFIX flow exporter
 endef
 
@@ -83,7 +83,7 @@ endef
 
 define Package/ipfixprobe-output-unirec
   $(call Package/ipfixprobe/Default)
-  DEPENDS:=+ipfixprobe +libtrap
+  DEPENDS:=+ipfixprobe +libunirec +libtrap
   TITLE:=ipfixprobe UniRec output plugin
 endef
 
@@ -103,8 +103,8 @@ define Package/ipfixprobe-input-pcap/description
   them with libpcap.
 endef
 
-# UniRec support in process plugins makes them link libtrap, so enable it
-# only when the UniRec output is built.
+# UniRec support makes process plugins link libunirec, so enable it only
+# when the UniRec output is built.
 NEMEA:=$(if $(CONFIG_PACKAGE_ipfixprobe-output-unirec),ON,OFF)
 
 CMAKE_OPTIONS += \
