@@ -66,10 +66,22 @@ define Package/libtrap/config
 	source "$(SOURCE)/Config.in"
 endef
 
+define Package/libunirec
+  $(call Package/nemea-framework/Default)
+  SECTION:=libs
+  DEPENDS:=+libtrap
+  TITLE:=NEMEA UniRec library
+endef
+
+define Package/libunirec/description
+  Library for creating and processing UniRec records, the record format
+  used by NEMEA modules.
+endef
+
 define Package/libunirecxx
   $(call Package/nemea-framework/Default)
   SECTION:=libs
-  DEPENDS:=+libtrap +libstdcpp
+  DEPENDS:=+libunirec +libstdcpp
   TITLE:=NEMEA UniRec C++ library
 endef
 
@@ -102,7 +114,7 @@ endef
 
 define Package/nemea-framework
   $(call Package/nemea-framework/Default)
-  DEPENDS:=+libtrap +libunirecxx +libnemea-common +nemea-trap-stats
+  DEPENDS:=+libtrap +libunirec +libunirecxx +libnemea-common +nemea-trap-stats
   TITLE:=NEMEA system libraries (meta package)
 endef
 
@@ -166,6 +178,11 @@ endef
 
 Package/libtrap-openssl/install = $(Package/libtrap/install)
 
+define Package/libunirec/install
+	$(INSTALL_DIR) $(1)/usr/lib
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libunirec.so.* $(1)/usr/lib/
+endef
+
 define Package/libunirecxx/install
 	$(INSTALL_DIR) $(1)/usr/lib
 	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libunirec++.so.* $(1)/usr/lib/
@@ -187,6 +204,7 @@ endef
 
 $(eval $(call BuildPackage,libtrap))
 $(eval $(call BuildPackage,libtrap-openssl))
+$(eval $(call BuildPackage,libunirec))
 $(eval $(call BuildPackage,libunirecxx))
 $(eval $(call BuildPackage,libnemea-common))
 $(eval $(call BuildPackage,nemea-trap-stats))

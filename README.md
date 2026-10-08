@@ -28,6 +28,7 @@ Then update and install it:
 | `luci-app-ipfixprobe` | LuCI configuration of ipfixprobe profiles |
 | `libtrap` | NEMEA communication library (built without TLS) |
 | `libtrap-openssl` | Drop-in replacement for `libtrap` with the TLS interface (requires OpenSSL) |
+| `libunirec` | NEMEA UniRec library |
 | `libunirecxx` | NEMEA UniRec C++ library |
 | `libnemea-common` | NEMEA common data structures library |
 | `nemea-trap-stats` | `trap_stats` tool for libtrap interface statistics |
