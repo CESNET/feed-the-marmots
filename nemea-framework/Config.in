@@ -1,5 +1,5 @@
 menu "Configuration"
-	depends on PACKAGE_libtrap
+	depends on PACKAGE_libtrap || PACKAGE_libtrap-openssl
 
 config NEMEA_LIBTRAP_BUFFER_COUNT
 	int "Output interface buffer count"

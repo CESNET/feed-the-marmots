@@ -29,6 +29,8 @@ define Package/nemea-framework/Default
   CATEGORY:=Network
   SUBMENU:=NEMEA
   URL:=https://github.com/CESNET/Nemea-Framework
+  VARIANT:=nossl
+  DEFAULT_VARIANT:=1
 endef
 
 define Package/libtrap
@@ -41,6 +43,23 @@ define Package/libtrap/description
   libtrap is the communication library of NEMEA modules. It transfers
   messages (e.g. UniRec flow records) between modules over UNIX sockets,
   TCP, files and other interfaces. Built without TLS support.
+endef
+
+define Package/libtrap-openssl
+  $(call Package/nemea-framework/Default)
+  SECTION:=libs
+  DEPENDS:=+libopenssl
+  TITLE:=NEMEA libtrap communication library (OpenSSL)
+  VARIANT:=openssl
+  DEFAULT_VARIANT:=
+  PROVIDES:=libtrap
+endef
+
+define Package/libtrap-openssl/description
+  libtrap is the communication library of NEMEA modules. It transfers
+  messages (e.g. UniRec flow records) between modules over UNIX sockets,
+  TCP, files and other interfaces. Built with OpenSSL, which adds the TLS
+  interface. It can replace libtrap without rebuilding its users.
 endef
 
 define Package/libtrap/config
@@ -102,11 +121,23 @@ CONFIGURE_ARGS += \
 	--disable-examples \
 	--disable-tests \
 	--without-libxml2 \
-	--without-openssl \
 	--with-ifcbuffercount=$(CONFIG_NEMEA_LIBTRAP_BUFFER_COUNT) \
 	--with-ifcbuffersize=$(CONFIG_NEMEA_LIBTRAP_BUFFER_SIZE) \
 	--with-ifcmaxclients=$(CONFIG_NEMEA_LIBTRAP_IFC_MAX_CLIENTS)
 
+# The OpenSSL variant only builds libtrap.
+ifeq ($(BUILD_VARIANT),openssl)
+  CONFIGURE_ARGS += \
+	--with-openssl \
+	--disable-unirec \
+	--disable-common
+else
+  CONFIGURE_ARGS += --without-openssl
+endif
+
+# Only the variant without OpenSSL is staged, so that the libtrap.pc file
+# does not make other packages link with OpenSSL.
+ifeq ($(BUILD_VARIANT),nossl)
 define Build/InstallDev
 	$(INSTALL_DIR) $(2)/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/unirec/ur_processor.sh $(2)/bin/
@@ -126,11 +157,14 @@ define Build/InstallDev
 	$(INSTALL_DIR) $(1)/usr/lib/pkgconfig
 	$(CP) $(PKG_INSTALL_DIR)/usr/lib/pkgconfig/*.pc $(1)/usr/lib/pkgconfig/
 endef
+endif
 
 define Package/libtrap/install
 	$(INSTALL_DIR) $(1)/usr/lib
 	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libtrap.so.* $(1)/usr/lib/
 endef
+
+Package/libtrap-openssl/install = $(Package/libtrap/install)
 
 define Package/libunirecxx/install
 	$(INSTALL_DIR) $(1)/usr/lib
@@ -152,6 +186,7 @@ define Package/nemea-framework/install
 endef
 
 $(eval $(call BuildPackage,libtrap))
+$(eval $(call BuildPackage,libtrap-openssl))
 $(eval $(call BuildPackage,libunirecxx))
 $(eval $(call BuildPackage,libnemea-common))
 $(eval $(call BuildPackage,nemea-trap-stats))
