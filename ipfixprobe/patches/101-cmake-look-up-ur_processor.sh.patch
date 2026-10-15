@@ -23,7 +23,7 @@ Upstream-Status: Pending
 @@ -15,8 +15,13 @@ if(ENABLE_NEMEA OR ENABLE_OUTPUT_UNIREC)
  		${OUTPUT_DIR}/fields.h
  	)
- 
+
 +	find_program(UR_PROCESSOR ur_processor.sh
 +		PATHS /usr/bin/nemea
 +		REQUIRED

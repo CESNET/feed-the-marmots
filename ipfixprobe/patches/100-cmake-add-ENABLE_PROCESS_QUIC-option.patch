@@ -27,7 +27,7 @@ Upstream-Status: Pending
 +option(ENABLE_PROCESS_QUIC          "Enable build of QUIC process plugin (requires OpenSSL)"  ON)
  option(ENABLE_MILLISECONDS_TIMESTAMP "Compile ipfixprobe with miliseconds timestamp precesion" OFF)
  option(ENABLE_NEMEA                 "Enable build of NEMEA plugins"                           OFF)
- 
+
 --- a/cmake/dependencies.cmake
 +++ b/cmake/dependencies.cmake
 @@ -5,7 +5,9 @@ find_package(Threads REQUIRED)
@@ -38,7 +38,7 @@ Upstream-Status: Pending
 +if (ENABLE_PROCESS_QUIC)
 +	find_package(OpenSSL REQUIRED)
 +endif()
- 
+
  if (ENABLE_INPUT_PCAP)
  	pkg_check_modules(PCAP REQUIRED libpcap)
 --- a/src/plugins/process/CMakeLists.txt
@@ -53,4 +53,3 @@ Upstream-Status: Pending
 +endif()
  add_subdirectory(tls)
  add_subdirectory(http)
- 
