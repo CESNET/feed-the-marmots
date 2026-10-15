@@ -37,3 +37,16 @@ Then update and install it:
 ipfixprobe is configured in `/etc/config/ipfixprobe`. Each profile exports flows either to an IPFIX collector
 (`option output 'ipfix'`) or as UniRec records to a libtrap interface (`option output 'unirec'`,
 e.g. `option unirec_ifc 'u:marmot-flows'`).
+
+## Development
+
+To ensure consistency of the repository, there are `pre-commit` hooks in place.
+The same rules are verified also in the CI pipeline.
+To use them, ensure you have Python installed and run:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.dev.txt
+pre-commit install
+```
