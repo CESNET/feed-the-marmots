@@ -1,0 +1,102 @@
+name: build
+on:
+  push:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Both can be overridden by repository variables of the same name.
+  # CI_BUILD_OPENWRT_TARGETS is a JSON list of <target>/<subtarget>.
+  OPENWRT_VERSION: ${{ vars.CI_BUILD_OPENWRT_VERSION || '25.12.5' }}
+  FEED_NAME: marmots
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(vars.CI_BUILD_OPENWRT_TARGETS || '["mediatek/filogic", "ramips/mt7621", "x86/64"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: feed
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential file gawk gettext libncurses-dev python3 rsync swig unzip wget zstd
+
+      - name: Resolve SDK
+        id: sdk
+        run: |
+          base_url="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${{ matrix.target }}"
+          curl -fsSL "${base_url}/sha256sums" | grep -E '\*openwrt-sdk-.*\.tar\.(zst|xz)$' > sdk.sha256sums
+          if [ "$(wc -l < sdk.sha256sums)" -ne 1 ]; then
+            echo "::error::Expected exactly one SDK in ${base_url}/sha256sums"
+            exit 1
+          fi
+          file="$(sed -E 's/^[0-9a-f]+ \*//' sdk.sha256sums)"
+          echo "url=${base_url}/${file}" >> "$GITHUB_OUTPUT"
+          echo "file=${file}" >> "$GITHUB_OUTPUT"
+          echo "slug=${OPENWRT_VERSION}-$(echo '${{ matrix.target }}' | tr '/' '-')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SDK archive
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.sdk.outputs.file }}
+          key: sdk-${{ steps.sdk.outputs.file }}-${{ hashFiles('sdk.sha256sums') }}
+
+      - name: Download and extract SDK
+        run: |
+          [ -f "${{ steps.sdk.outputs.file }}" ] || curl -fsSLO "${{ steps.sdk.outputs.url }}"
+          sha256sum -c sdk.sha256sums
+          mkdir sdk
+          tar -xf "${{ steps.sdk.outputs.file }}" -C sdk --strip-components=1
+
+      - name: Cache source downloads
+        uses: actions/cache@v6
+        with:
+          path: sdk/dl
+          key: dl-${{ hashFiles('feed/*/Makefile') }}
+          restore-keys: dl-
+
+      - name: Set up feeds
+        working-directory: sdk
+        run: |
+          cp feeds.conf.default feeds.conf
+          echo "src-link ${FEED_NAME} ${GITHUB_WORKSPACE}/feed" >> feeds.conf
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a -p "${FEED_NAME}"
+
+      - name: Configure
+        working-directory: sdk
+        run: |
+          ./scripts/feeds list -r "${FEED_NAME}" | awk '{ print "CONFIG_PACKAGE_" $1 "=m" }' >> .config
+          make defconfig
+
+      - name: Build
+        working-directory: sdk
+        run: |
+          for makefile in ../feed/*/Makefile; do
+            pkg="$(basename "$(dirname "$makefile")")"
+            echo "::group::${pkg}"
+            make -j"$(nproc)" "package/${pkg}/compile" || make "package/${pkg}/compile" V=s
+            echo "::endgroup::"
+          done
+
+      - name: Pack
+        id: pack
+        run: |
+          tarball="feed-the-marmots-${{ steps.sdk.outputs.slug }}.tar"
+          (cd sdk/bin/packages && tar -cvf "${GITHUB_WORKSPACE}/${tarball}" */"${FEED_NAME}")
+          echo "tarball=${tarball}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.pack.outputs.tarball }}
+          archive: false
+          if-no-files-found: error
