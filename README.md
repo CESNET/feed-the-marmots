@@ -1,4 +1,4 @@
-# Feed the Marmot
+# Feed the Marmots
 
 OpenWrt package feed for the Marmot system. Contains the required CESNET network monitoring tools.
 
@@ -7,7 +7,7 @@ OpenWrt package feed for the Marmot system. Contains the required CESNET network
 Add the feed to `feeds.conf` (or `feeds.conf.default`) of your OpenWrt buildroot or SDK:
 
 ```
-src-git marmot https://github.com/CESNET/feed-the-marmot.git
+src-git marmot https://github.com/CESNET/feed-the-marmots.git
 ```
 
 Then update and install it:
