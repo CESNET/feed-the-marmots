@@ -1,0 +1,850 @@
+From c070d3cc0a2b29a9e26b5adb725adc0a97c166ed Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 21 Oct 2026 22:26:00 +0200
+Subject: [PATCH] avoid unaligned access when exporting IPFIX
+
+Fields in IPFIX messages are not aligned: records follow each other
+without padding and contain variable-length fields. The IPFIX output
+plugin and the fill_ipfix() functions of the process plugins write
+multi-byte values to the message buffer through typed pointers.
+
+On architectures without unaligned access (e.g. MIPS32) such accesses
+raise SIGBUS, or are slowly emulated by the kernel on each access.
+Under qemu-user for mipsel, the IPFIX export of every functional test
+pcap crashed, including the basic flow fields without any plugin.
+
+Adds a store_unaligned() helper, the counterpart of load_unaligned(),
+and uses it for all stores into IPFIX messages: the basic flow fields,
+the message, set and LZ4 headers, templates, basic lists,
+variable2ipfix_buffer() and the fill_ipfix() functions of the
+basicplus, dns, dnssd, http, icmp, mqtt, nettisa, ntp, osquery,
+passivedns, quic, rtsp, sip, smtp, ssdp, tls and vlan plugins. Also
+reads the remaining unaligned values in the dnssd, mqtt and tls plugins
+with load_unaligned().
+
+The exported data does not change: the IPFIX messages are identical to
+those of the unpatched build on aarch64, apart from the export time.
+
+Upstream-Status: Pending
+---
+ include/ipfixprobe/utils.hpp                  | 11 ++++
+ src/core/ipfixprobe_stats.cpp                 |  2 +-
+ src/core/utils.cpp                            |  2 +-
+ .../output/ipfix/src/ipfix-basiclist.cpp      | 16 ++---
+ src/plugins/output/ipfix/src/ipfix.cpp        | 64 +++++++++++--------
+ .../process/basicplus/src/basicplus.hpp       | 15 +++--
+ src/plugins/process/dns/src/dns.hpp           | 15 +++--
+ src/plugins/process/dnssd/src/dnssd.cpp       |  3 +-
+ src/plugins/process/dnssd/src/dnssd.hpp       |  5 +-
+ src/plugins/process/http/src/http.hpp         |  2 +-
+ src/plugins/process/icmp/src/icmp.hpp         |  2 +-
+ src/plugins/process/mqtt/src/mqtt.cpp         |  5 +-
+ src/plugins/process/mqtt/src/mqtt.hpp         |  4 +-
+ src/plugins/process/nettisa/src/nettisa.hpp   | 27 ++++----
+ src/plugins/process/ntp/src/ntp.hpp           |  5 +-
+ src/plugins/process/osquery/src/osquery.hpp   |  5 +-
+ .../process/passiveDns/src/passivedns.hpp     |  9 +--
+ src/plugins/process/quic/src/quic.hpp         |  8 +--
+ src/plugins/process/rtsp/src/rtsp.hpp         |  3 +-
+ src/plugins/process/sip/src/sip.hpp           |  5 +-
+ src/plugins/process/smtp/src/smtp.hpp         | 17 ++---
+ src/plugins/process/ssdp/src/ssdp.hpp         |  7 +-
+ src/plugins/process/tls/src/tls.cpp           |  2 +-
+ src/plugins/process/tls/src/tls.hpp           |  2 +-
+ src/plugins/process/vlan/src/vlan.hpp         |  3 +-
+ 25 files changed, 138 insertions(+), 101 deletions(-)
+
+diff --git a/include/ipfixprobe/utils.hpp b/include/ipfixprobe/utils.hpp
+index 33c294e..31d2464 100644
+--- a/include/ipfixprobe/utils.hpp
++++ b/include/ipfixprobe/utils.hpp
+@@ -71,6 +71,17 @@ inline T load_unaligned(const void* ptr) noexcept
+ 	return value;
+ }
+ 
++/**
++ * @brief Write a value to a possibly unaligned address
++ *
++ * Counterpart of load_unaligned(), e.g. for IPFIX messages, whose fields are not aligned.
++ */
++template<typename T>
++inline void store_unaligned(void* ptr, T value) noexcept
++{
++	std::memcpy(ptr, &value, sizeof(value));
++}
++
+ template<typename T>
+ constexpr T const& max(const T& a, const T& b)
+ {
+diff --git a/src/core/ipfixprobe_stats.cpp b/src/core/ipfixprobe_stats.cpp
+index 608d04b..6c3aef1 100644
+--- a/src/core/ipfixprobe_stats.cpp
++++ b/src/core/ipfixprobe_stats.cpp
+@@ -135,7 +135,7 @@ int main(int argc, char* argv[])
+ 	}
+ 
+ 	while (!stop) {
+-		*(uint32_t*) buffer = MSG_MAGIC;
++		store_unaligned<uint32_t>(buffer, MSG_MAGIC);
+ 		// Send stats data request
+ 		if (send_data(fd, sizeof(uint32_t), buffer)) {
+ 			status = EXIT_FAILURE;
+diff --git a/src/core/utils.cpp b/src/core/utils.cpp
+index 71ce179..0bf4e52 100644
+--- a/src/core/utils.cpp
++++ b/src/core/utils.cpp
+@@ -124,7 +124,7 @@ uint32_t variable2ipfix_buffer(uint8_t* buffer2write, uint8_t* buffer2read, uint
+ 	uint32_t ptr = 0;
+ 	if (len >= 255) {
+ 		buffer2write[ptr++] = 255;
+-		*(uint16_t*) (buffer2write + ptr) = htons(len);
++		store_unaligned<uint16_t>(buffer2write + ptr, htons(len));
+ 		ptr += sizeof(uint16_t);
+ 	} else {
+ 		buffer2write[ptr++] = len;
+diff --git a/src/plugins/output/ipfix/src/ipfix-basiclist.cpp b/src/plugins/output/ipfix/src/ipfix-basiclist.cpp
+index 4c5152f..3456aca 100644
+--- a/src/plugins/output/ipfix/src/ipfix-basiclist.cpp
++++ b/src/plugins/output/ipfix/src/ipfix-basiclist.cpp
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <ipfixprobe/ipfix-basiclist.hpp>
++#include <ipfixprobe/utils.hpp>
+ 
+ namespace ipxp {
+ 
+@@ -36,7 +37,7 @@ IpfixBasicList::FillBuffer(uint8_t* buffer, uint16_t* values, uint16_t len, uint
+ 	int32_t written = this->FillBufferHdr(buffer, len, sizeof(uint16_t), fieldID);
+ 
+ 	for (int i = 0; i < len; i++) {
+-		(*reinterpret_cast<uint16_t*>(buffer + written)) = htons(values[i]);
++		store_unaligned<uint16_t>(buffer + written, htons(values[i]));
+ 		written += sizeof(uint16_t);
+ 	}
+ 	return written;
+@@ -53,7 +54,7 @@ IpfixBasicList::FillBuffer(uint8_t* buffer, uint32_t* values, uint16_t len, uint
+ 	int32_t written = this->FillBufferHdr(buffer, len, sizeof(uint32_t), fieldID);
+ 
+ 	for (int i = 0; i < len; i++) {
+-		(*reinterpret_cast<uint32_t*>(buffer + written)) = htonl(values[i]);
++		store_unaligned<uint32_t>(buffer + written, htonl(values[i]));
+ 		written += sizeof(uint32_t);
+ 	}
+ 	return written;
+@@ -70,7 +71,7 @@ IpfixBasicList::FillBuffer(uint8_t* buffer, struct timeval* values, uint16_t len
+ 	int32_t written = this->FillBufferHdr(buffer, len, sizeof(uint64_t), fieldID);
+ 
+ 	for (int i = 0; i < len; i++) {
+-		(*reinterpret_cast<uint64_t*>(buffer + written)) = swap_uint64(Tv2Ts(values[i]));
++		store_unaligned<uint64_t>(buffer + written, swap_uint64(Tv2Ts(values[i])));
+ 		written += sizeof(uint64_t);
+ 	}
+ 	return written;
+@@ -102,20 +103,19 @@ int32_t IpfixBasicList::FillBufferHdr(
+ 	buffer[bufferPtr] = flag;
+ 	bufferPtr += sizeof(uint8_t);
+ 	// Copy length;
+-	*(reinterpret_cast<uint16_t*>(buffer + bufferPtr))
+-		= htons(IpfixBasicListHdrSize + length * elementLength);
++	store_unaligned<uint16_t>(buffer + bufferPtr, htons(IpfixBasicListHdrSize + length * elementLength));
+ 	bufferPtr += sizeof(uint16_t);
+ 	// copy hdr_semantic
+ 	buffer[bufferPtr] = hdrSemantic;
+ 	bufferPtr += sizeof(uint8_t);
+ 	// copy hdr_field_id
+-	*(reinterpret_cast<uint16_t*>(buffer + bufferPtr)) = htons((1 << 15) | fieldID);
++	store_unaligned<uint16_t>(buffer + bufferPtr, htons((1 << 15) | fieldID));
+ 	bufferPtr += sizeof(uint16_t);
+ 	// copy hdr_element_len
+-	*(reinterpret_cast<uint16_t*>(buffer + bufferPtr)) = htons(elementLength);
++	store_unaligned<uint16_t>(buffer + bufferPtr, htons(elementLength));
+ 	bufferPtr += sizeof(uint16_t);
+ 	// copy enterprise num from hdr struct
+-	*(reinterpret_cast<uint32_t*>(buffer + bufferPtr)) = htonl((uint32_t) hdrEnterpriseNum);
++	store_unaligned<uint32_t>(buffer + bufferPtr, htonl((uint32_t) hdrEnterpriseNum));
+ 	bufferPtr += sizeof(uint32_t);
+ 
+ 	return bufferPtr;
+diff --git a/src/plugins/output/ipfix/src/ipfix.cpp b/src/plugins/output/ipfix/src/ipfix.cpp
+index 94cc54b..2112aa5 100644
+--- a/src/plugins/output/ipfix/src/ipfix.cpp
++++ b/src/plugins/output/ipfix/src/ipfix.cpp
+@@ -33,6 +33,7 @@
+ 
+ #include <inttypes.h>
+ #include <ipfixprobe/byte-utils.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/flowifc.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/pluginFactory/pluginManifest.hpp>
+@@ -79,16 +80,16 @@ static const PluginManifest ipfixPluginManifest = {
+ 		if (FIELD_LEN(FIELD) == 1) {                                                               \
+ 			*((uint8_t*) TARGET) = *((uint8_t*) FIELD_SOURCE(FIELD));                              \
+ 		} else if (FIELD_LEN(FIELD) == 2) {                                                        \
+-			*((uint16_t*) TARGET) = htons(*((uint16_t*) FIELD_SOURCE(FIELD)));                     \
++			store_unaligned<uint16_t>(TARGET, htons(*((uint16_t*) FIELD_SOURCE(FIELD))));          \
+ 		} else if (                                                                                \
+ 			(FIELD_EN(FIELD) == 0)                                                                 \
+ 			&& ((FIELD_ID(FIELD) == FIELD_ID(L3_IPV4_ADDR_SRC))                                    \
+ 				|| (FIELD_ID(FIELD) == FIELD_ID(L3_IPV4_ADDR_DST)))) {                             \
+-			*((uint32_t*) TARGET) = *((uint32_t*) FIELD_SOURCE(FIELD));                            \
++			store_unaligned<uint32_t>(TARGET, *((uint32_t*) FIELD_SOURCE(FIELD)));                 \
+ 		} else if (FIELD_LEN(FIELD) == 4) {                                                        \
+-			*((uint32_t*) TARGET) = htonl(*((uint32_t*) FIELD_SOURCE(FIELD)));                     \
++			store_unaligned<uint32_t>(TARGET, htonl(*((uint32_t*) FIELD_SOURCE(FIELD))));          \
+ 		} else if (FIELD_LEN(FIELD) == 8) {                                                        \
+-			*((uint64_t*) TARGET) = swap_uint64(*((uint64_t*) FIELD_SOURCE(FIELD)));               \
++			store_unaligned<uint64_t>(TARGET, swap_uint64(*((uint64_t*) FIELD_SOURCE(FIELD))));    \
+ 		} else {                                                                                   \
+ 			memcpy(TARGET, (void*) FIELD_SOURCE(FIELD), FIELD_LEN(FIELD));                         \
+ 		}                                                                                          \
+@@ -425,10 +426,11 @@ void IPFIXExporter::init_template_buffer(template_t* tmpl)
+  */
+ int IPFIXExporter::fill_template_set_header(uint8_t* ptr, uint16_t size)
+ {
+-	ipfix_template_set_header_t* header = (ipfix_template_set_header_t*) ptr;
++	ipfix_template_set_header_t header;
+ 
+-	header->id = htons(TEMPLATE_SET_ID);
+-	header->length = htons(size);
++	header.id = htons(TEMPLATE_SET_ID);
++	header.length = htons(size);
++	memcpy(ptr, &header, sizeof(header));
+ 
+ 	return IPFIX_SET_HEADER_SIZE;
+ }
+@@ -474,13 +476,14 @@ void IPFIXExporter::check_template_lifetime(template_t* tmpl)
+  */
+ int IPFIXExporter::fill_ipfix_header(uint8_t* ptr, uint16_t size)
+ {
+-	ipfix_header_t* header = (ipfix_header_t*) ptr;
++	ipfix_header_t header;
+ 
+-	header->version = htons(IPFIX_VERISON);
+-	header->length = htons(size);
+-	header->exportTime = htonl(time(nullptr));
+-	header->sequenceNumber = htonl(sequenceNum);
+-	header->observationDomainId = htonl(odid);
++	header.version = htons(IPFIX_VERISON);
++	header.length = htons(size);
++	header.exportTime = htonl(time(nullptr));
++	header.sequenceNumber = htonl(sequenceNum);
++	header.observationDomainId = htonl(odid);
++	memcpy(ptr, &header, sizeof(header));
+ 
+ 	return IPFIX_HEADER_SIZE;
+ }
+@@ -571,7 +574,7 @@ template_t* IPFIXExporter::create_template(const char** tmplt, const char** ext)
+ 		tmpTemplate = tmpTemplate->next;
+ 	}
+ 	newTemplate->id = maxID;
+-	((uint16_t*) newTemplate->templateRecord)[0] = htons(newTemplate->id);
++	store_unaligned<uint16_t>(newTemplate->templateRecord, htons(newTemplate->id));
+ 
+ 	if (verbose) {
+ 		fprintf(stderr, "VERBOSE: Creating new template id %u\n", newTemplate->id);
+@@ -601,7 +604,9 @@ template_t* IPFIXExporter::create_template(const char** tmplt, const char** ext)
+ 				if (tmpFileRecord->enterpriseNumber != 0) {
+ 					eID |= 0x8000;
+ 				}
+-				*((uint16_t*) &newTemplate->templateRecord[newTemplate->templateSize]) = htons(eID);
++				store_unaligned<uint16_t>(
++					&newTemplate->templateRecord[newTemplate->templateSize],
++					htons(eID));
+ 
+ 				/* Set element length */
+ 				if (tmpFileRecord->length == 0) {
+@@ -611,16 +616,18 @@ template_t* IPFIXExporter::create_template(const char** tmplt, const char** ext)
+ 				} else {
+ 					len = tmpFileRecord->length;
+ 				}
+-				*((uint16_t*) &newTemplate->templateRecord[newTemplate->templateSize + 2])
+-					= htons(len);
++				store_unaligned<uint16_t>(
++					&newTemplate->templateRecord[newTemplate->templateSize + 2],
++					htons(len));
+ 
+ 				/* Update template size */
+ 				newTemplate->templateSize += 4;
+ 
+ 				/* Add enterprise number if required */
+ 				if (tmpFileRecord->enterpriseNumber != 0) {
+-					*((uint32_t*) &newTemplate->templateRecord[newTemplate->templateSize])
+-						= htonl(tmpFileRecord->enterpriseNumber);
++					store_unaligned<uint32_t>(
++						&newTemplate->templateRecord[newTemplate->templateSize],
++						htonl(tmpFileRecord->enterpriseNumber));
+ 					newTemplate->templateSize += 4;
+ 				}
+ 
+@@ -753,7 +760,9 @@ uint16_t IPFIXExporter::create_data_packet(ipfix_packet_t* packet)
+ 		if (tmp->recordCount > 0 && totalSize + tmp->bufferSize <= mtu) {
+ 			memcpy(ptr, tmp->buffer, tmp->bufferSize);
+ 			/* Set SET length */
+-			((ipfix_template_set_header_t*) ptr)->length = htons(tmp->bufferSize);
++			store_unaligned<uint16_t>(
++				ptr + offsetof(ipfix_template_set_header_t, length),
++				htons(tmp->bufferSize));
+ 			if (verbose) {
+ 				fprintf(
+ 					stderr,
+@@ -1331,22 +1340,25 @@ int CompressBuffer::compress()
+ 		// fill the info about new stream
+ 
+ 		// set the magic number
+-		*reinterpret_cast<uint32_t*>(com) = ntohl(LZ4_MAGIC);
++		store_unaligned<uint32_t>(com, ntohl(LZ4_MAGIC));
+ 		com += 4;
+ 		comSize -= 4;
+ 
+ 		// set the recommended ring buffer size - large enough ring buffer so
+ 		// that it doesn't need to be perfectly synchronized
+-		reinterpret_cast<ipfix_start_compress_header_t*>(com)->bufferSize
+-			= htonl(uncompressedSize + compressedSize);
++		store_unaligned<uint32_t>(
++			com + offsetof(ipfix_start_compress_header_t, bufferSize),
++			htonl(uncompressedSize + compressedSize));
+ 		com += sizeof(ipfix_start_compress_header_t);
+ 		comSize -= sizeof(ipfix_start_compress_header_t);
+ 		shouldResetConnection = false;
+ 	}
+ 
+ 	// set the info about the current block
+-	auto hdr = reinterpret_cast<ipfix_compress_header_t*>(com);
+-	hdr->uncompressedSize = htons(readSize);
++	uint8_t* hdr = com;
++	store_unaligned<uint16_t>(
++		hdr + offsetof(ipfix_compress_header_t, uncompressedSize),
++		htons(readSize));
+ 
+ 	com += sizeof(ipfix_compress_header_t);
+ 	comSize -= sizeof(ipfix_compress_header_t);
+@@ -1365,7 +1377,7 @@ int CompressBuffer::compress()
+ 		return -1;
+ 	}
+ 
+-	hdr->compressedSize = htons(res);
++	store_unaligned<uint16_t>(hdr + offsetof(ipfix_compress_header_t, compressedSize), htons(res));
+ 
+ 	lastReadIndex = readIndex;
+ 	lastReadSize = readSize;
+diff --git a/src/plugins/process/basicplus/src/basicplus.hpp b/src/plugins/process/basicplus/src/basicplus.hpp
+index 9d89047..de43df1 100644
+--- a/src/plugins/process/basicplus/src/basicplus.hpp
++++ b/src/plugins/process/basicplus/src/basicplus.hpp
+@@ -20,6 +20,7 @@
+ #endif
+ 
+ #include <ipfixprobe/byte-utils.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/flowifc.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+@@ -104,13 +105,13 @@ struct RecordExtBASICPLUS : public RecordExt {
+ 		buffer[1] = ip_ttl[1];
+ 		buffer[2] = ip_flg[0];
+ 		buffer[3] = ip_flg[1];
+-		*(uint16_t*) (buffer + 4) = ntohs(tcp_win[0]);
+-		*(uint16_t*) (buffer + 6) = ntohs(tcp_win[1]);
+-		*(uint64_t*) (buffer + 8) = swap_uint64(tcp_opt[0]);
+-		*(uint64_t*) (buffer + 16) = swap_uint64(tcp_opt[1]);
+-		*(uint32_t*) (buffer + 24) = ntohl(tcp_mss[0]);
+-		*(uint32_t*) (buffer + 28) = ntohl(tcp_mss[1]);
+-		*(uint16_t*) (buffer + 32) = ntohs(tcp_syn_size);
++		store_unaligned<uint16_t>(buffer + 4, ntohs(tcp_win[0]));
++		store_unaligned<uint16_t>(buffer + 6, ntohs(tcp_win[1]));
++		store_unaligned<uint64_t>(buffer + 8, swap_uint64(tcp_opt[0]));
++		store_unaligned<uint64_t>(buffer + 16, swap_uint64(tcp_opt[1]));
++		store_unaligned<uint32_t>(buffer + 24, ntohl(tcp_mss[0]));
++		store_unaligned<uint32_t>(buffer + 28, ntohl(tcp_mss[1]));
++		store_unaligned<uint16_t>(buffer + 32, ntohs(tcp_syn_size));
+ 
+ 		return 34;
+ 	}
+diff --git a/src/plugins/process/dns/src/dns.hpp b/src/plugins/process/dns/src/dns.hpp
+index 44b08b0..f54c297 100644
+--- a/src/plugins/process/dns/src/dns.hpp
++++ b/src/plugins/process/dns/src/dns.hpp
+@@ -22,6 +22,7 @@
+ 
+ #include <dns-utils.hpp>
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -108,15 +109,15 @@ struct RecordExtDNS : public RecordExt {
+ 		if (length + rlength + 20 > size) {
+ 			return -1;
+ 		}
+-		*(uint16_t*) (buffer) = ntohs(answers);
++		store_unaligned<uint16_t>(buffer, ntohs(answers));
+ 		*(uint8_t*) (buffer + 2) = rcode;
+-		*(uint16_t*) (buffer + 3) = ntohs(qtype);
+-		*(uint16_t*) (buffer + 5) = ntohs(qclass);
+-		*(uint32_t*) (buffer + 7) = ntohl(rr_ttl);
+-		*(uint16_t*) (buffer + 11) = ntohs(rlength);
+-		*(uint16_t*) (buffer + 13) = ntohs(psize);
++		store_unaligned<uint16_t>(buffer + 3, ntohs(qtype));
++		store_unaligned<uint16_t>(buffer + 5, ntohs(qclass));
++		store_unaligned<uint32_t>(buffer + 7, ntohl(rr_ttl));
++		store_unaligned<uint16_t>(buffer + 11, ntohs(rlength));
++		store_unaligned<uint16_t>(buffer + 13, ntohs(psize));
+ 		*(uint8_t*) (buffer + 15) = dns_do;
+-		*(uint16_t*) (buffer + 16) = ntohs(id);
++		store_unaligned<uint16_t>(buffer + 16, ntohs(id));
+ 		buffer[18] = length;
+ 		memcpy(buffer + 19, qname, length);
+ 		buffer[length + 19] = rlength;
+diff --git a/src/plugins/process/dnssd/src/dnssd.cpp b/src/plugins/process/dnssd/src/dnssd.cpp
+index 140f45e..49011f5 100644
+--- a/src/plugins/process/dnssd/src/dnssd.cpp
++++ b/src/plugins/process/dnssd/src/dnssd.cpp
+@@ -18,6 +18,7 @@
+ #include <arpa/inet.h>
+ #include <errno.h>
+ #include <ipfixprobe/pluginFactory/pluginManifest.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/pluginFactory/pluginRegistrar.hpp>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -414,7 +415,7 @@ bool DNSSDPlugin::parse_dns(
+ 
+ 		if (tcp) {
+ 			payload_len -= 2;
+-			if (ntohs(*(uint16_t*) data) != payload_len) {
++			if (ntohs(load_unaligned<uint16_t>(data)) != payload_len) {
+ 				DEBUG_MSG("parser quits: fragmented tcp pkt");
+ 				return false;
+ 			}
+diff --git a/src/plugins/process/dnssd/src/dnssd.hpp b/src/plugins/process/dnssd/src/dnssd.hpp
+index a927a64..7d7d49f 100644
+--- a/src/plugins/process/dnssd/src/dnssd.hpp
++++ b/src/plugins/process/dnssd/src/dnssd.hpp
+@@ -25,6 +25,7 @@
+ 
+ #include <dns-utils.hpp>
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/options.hpp>
+ #include <ipfixprobe/packet.hpp>
+@@ -198,7 +199,7 @@ struct RecordExtDNSSD : public RecordExt {
+ 
+ 		if (qry_len >= 255) {
+ 			buffer[length++] = 255;
+-			*(uint16_t*) (buffer + length) = ntohs(qry_len);
++			store_unaligned<uint16_t>(buffer + length, ntohs(qry_len));
+ 			length += sizeof(uint16_t);
+ 		} else {
+ 			buffer[length++] = qry_len;
+@@ -208,7 +209,7 @@ struct RecordExtDNSSD : public RecordExt {
+ 
+ 		if (resp_len >= 255) {
+ 			buffer[length++] = 255;
+-			*(uint16_t*) (buffer + length) = ntohs(resp_len);
++			store_unaligned<uint16_t>(buffer + length, ntohs(resp_len));
+ 			length += sizeof(uint16_t);
+ 		} else {
+ 			buffer[length++] = resp_len;
+diff --git a/src/plugins/process/http/src/http.hpp b/src/plugins/process/http/src/http.hpp
+index df37699..7b25b36 100644
+--- a/src/plugins/process/http/src/http.hpp
++++ b/src/plugins/process/http/src/http.hpp
+@@ -157,7 +157,7 @@ struct RecordExtHTTP : public RecordExt {
+ 		}
+ 		total_length += variable2ipfix_buffer(buffer + total_length, (uint8_t*) set_cookie, length);
+ 
+-		*(uint16_t*) (buffer + total_length) = ntohs(code);
++		store_unaligned<uint16_t>(buffer + total_length, ntohs(code));
+ 		total_length += 2;
+ 
+ 		return total_length;
+diff --git a/src/plugins/process/icmp/src/icmp.hpp b/src/plugins/process/icmp/src/icmp.hpp
+index 85ca955..f6948ce 100644
+--- a/src/plugins/process/icmp/src/icmp.hpp
++++ b/src/plugins/process/icmp/src/icmp.hpp
+@@ -61,7 +61,7 @@ struct RecordExtICMP : public RecordExt {
+ 			return -1;
+ 		}
+ 
+-		*reinterpret_cast<uint16_t*>(buffer) = type_code;
++		store_unaligned<uint16_t>(buffer, type_code);
+ 
+ 		return LEN;
+ 	}
+diff --git a/src/plugins/process/mqtt/src/mqtt.cpp b/src/plugins/process/mqtt/src/mqtt.cpp
+index 269b036..1e2715f 100644
+--- a/src/plugins/process/mqtt/src/mqtt.cpp
++++ b/src/plugins/process/mqtt/src/mqtt.cpp
+@@ -15,6 +15,7 @@
+ #include <cstring>
+ 
+ #include <ipfixprobe/pluginFactory/pluginManifest.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/pluginFactory/pluginRegistrar.hpp>
+ 
+ #ifdef DEBUG_MQTT
+@@ -93,7 +94,7 @@ MQTTPlugin::read_utf8_string(const char* data, int payload_len, uint32_t& last_b
+ {
+ 	if (last_byte + 2 >= (uint32_t) payload_len)
+ 		return {0, {}, false};
+-	uint16_t string_length = ntohs(*(uint16_t*) &data[last_byte]);
++	uint16_t string_length = ntohs(load_unaligned<uint16_t>(&data[last_byte]));
+ 	last_byte += 2;
+ 	if (last_byte + string_length >= (uint32_t) payload_len)
+ 		return {0, {}, false};
+@@ -143,7 +144,7 @@ bool MQTTPlugin::parse_mqtt(const char* data, int payload_len, RecordExtMQTT* re
+ 				return false;
+ 			}
+ 			rec->connection_flags = data[last_byte++];
+-			rec->keep_alive = ntohs(*(uint16_t*) &data[last_byte]);
++			rec->keep_alive = ntohs(load_unaligned<uint16_t>(&data[last_byte]));
+ 		}
+ 		// Connect ACK packet
+ 		else if (type == 2) {
+diff --git a/src/plugins/process/mqtt/src/mqtt.hpp b/src/plugins/process/mqtt/src/mqtt.hpp
+index 74b6ac7..0a34f03 100644
+--- a/src/plugins/process/mqtt/src/mqtt.hpp
++++ b/src/plugins/process/mqtt/src/mqtt.hpp
+@@ -108,10 +108,10 @@ struct RecordExtMQTT : public RecordExt {
+ 		auto max_length = 8u + topics.str.size() + 3u;
+ 		if ((uint32_t) size < max_length)
+ 			return -1;
+-		*(uint16_t*) (buffer) = ntohs(type_cumulative | session_present_flag);
++		store_unaligned<uint16_t>(buffer, ntohs(type_cumulative | session_present_flag));
+ 		*(buffer + 2) = version;
+ 		*(buffer + 3) = connection_flags;
+-		*(uint16_t*) (buffer + 4) = ntohs(keep_alive);
++		store_unaligned<uint16_t>(buffer + 4, ntohs(keep_alive));
+ 		*(buffer + 6) = connection_return_code;
+ 		*(buffer + 7) = publish_flags;
+ 		auto total_length = 8u;
+diff --git a/src/plugins/process/nettisa/src/nettisa.hpp b/src/plugins/process/nettisa/src/nettisa.hpp
+index ae014f4..3588c56 100644
+--- a/src/plugins/process/nettisa/src/nettisa.hpp
++++ b/src/plugins/process/nettisa/src/nettisa.hpp
+@@ -19,6 +19,7 @@
+ #endif
+ 
+ #include <ipfixprobe/byte-utils.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/flowifc.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+@@ -130,31 +131,31 @@ struct RecordExtNETTISA : public RecordExt {
+ 		}
+ 
+ 		int pos = 0;
+-		*(uint32_t*) (buffer + pos) = htonf(mean);
++		store_unaligned<uint32_t>(buffer + pos, htonf(mean));
+ 		pos += sizeof(mean);
+-		*(uint16_t*) (buffer + pos) = htons(min);
++		store_unaligned<uint16_t>(buffer + pos, htons(min));
+ 		pos += sizeof(min);
+-		*(uint16_t*) (buffer + pos) = htons(max);
++		store_unaligned<uint16_t>(buffer + pos, htons(max));
+ 		pos += sizeof(max);
+-		*(uint32_t*) (buffer + pos) = htonf(stdev);
++		store_unaligned<uint32_t>(buffer + pos, htonf(stdev));
+ 		pos += sizeof(stdev);
+-		*(uint32_t*) (buffer + pos) = htonf(kurtosis);
++		store_unaligned<uint32_t>(buffer + pos, htonf(kurtosis));
+ 		pos += sizeof(kurtosis);
+-		*(uint32_t*) (buffer + pos) = htonf(root_mean_square);
++		store_unaligned<uint32_t>(buffer + pos, htonf(root_mean_square));
+ 		pos += sizeof(root_mean_square);
+-		*(uint32_t*) (buffer + pos) = htonf(average_dispersion);
++		store_unaligned<uint32_t>(buffer + pos, htonf(average_dispersion));
+ 		pos += sizeof(average_dispersion);
+-		*(uint32_t*) (buffer + pos) = htonf(mean_scaled_time);
++		store_unaligned<uint32_t>(buffer + pos, htonf(mean_scaled_time));
+ 		pos += sizeof(mean_scaled_time);
+-		*(uint32_t*) (buffer + pos) = htonf(mean_difftimes);
++		store_unaligned<uint32_t>(buffer + pos, htonf(mean_difftimes));
+ 		pos += sizeof(mean_difftimes);
+-		*(uint32_t*) (buffer + pos) = htonf(min_difftimes);
++		store_unaligned<uint32_t>(buffer + pos, htonf(min_difftimes));
+ 		pos += sizeof(min_difftimes);
+-		*(uint32_t*) (buffer + pos) = htonf(max_difftimes);
++		store_unaligned<uint32_t>(buffer + pos, htonf(max_difftimes));
+ 		pos += sizeof(max_difftimes);
+-		*(uint32_t*) (buffer + pos) = htonf(time_distribution);
++		store_unaligned<uint32_t>(buffer + pos, htonf(time_distribution));
+ 		pos += sizeof(time_distribution);
+-		*(uint32_t*) (buffer + pos) = htonf(switching_ratio);
++		store_unaligned<uint32_t>(buffer + pos, htonf(switching_ratio));
+ 		pos += sizeof(switching_ratio);
+ 		return pos;
+ 	}
+diff --git a/src/plugins/process/ntp/src/ntp.hpp b/src/plugins/process/ntp/src/ntp.hpp
+index 5c63402..5e2ccc6 100644
+--- a/src/plugins/process/ntp/src/ntp.hpp
++++ b/src/plugins/process/ntp/src/ntp.hpp
+@@ -21,6 +21,7 @@
+ #endif
+ 
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -133,8 +134,8 @@ struct RecordExtNTP : public RecordExt {
+ 		*(uint8_t*) (buffer + 3) = stratum;
+ 		*(uint8_t*) (buffer + 4) = poll;
+ 		*(uint8_t*) (buffer + 5) = precision;
+-		*(uint32_t*) (buffer + 6) = ntohl(delay);
+-		*(uint32_t*) (buffer + 10) = ntohl(dispersion);
++		store_unaligned<uint32_t>(buffer + 6, ntohl(delay));
++		store_unaligned<uint32_t>(buffer + 10, ntohl(dispersion));
+ 
+ 		length = strlen(reference_id);
+ 		if (total_length + length + 1 > size) {
+diff --git a/src/plugins/process/osquery/src/osquery.hpp b/src/plugins/process/osquery/src/osquery.hpp
+index 8fb2e9b..fd755c9 100644
+--- a/src/plugins/process/osquery/src/osquery.hpp
++++ b/src/plugins/process/osquery/src/osquery.hpp
+@@ -25,6 +25,7 @@
+ #endif
+ 
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -164,11 +165,11 @@ struct RecordExtOSQUERY : public RecordExt {
+ 		total_length += length + 1;
+ 
+ 		// OSQUERY_OS_MAJOR
+-		*(uint16_t*) (buffer + total_length) = ntohs(os_major);
++		store_unaligned<uint16_t>(buffer + total_length, ntohs(os_major));
+ 		total_length += 2;
+ 
+ 		// OSQUERY_OS_MINOR
+-		*(uint16_t*) (buffer + total_length) = ntohs(os_minor);
++		store_unaligned<uint16_t>(buffer + total_length, ntohs(os_minor));
+ 		total_length += 2;
+ 
+ 		// OSQUERY_OS_BUILD
+diff --git a/src/plugins/process/passiveDns/src/passivedns.hpp b/src/plugins/process/passiveDns/src/passivedns.hpp
+index 8337e4c..c8b576e 100644
+--- a/src/plugins/process/passiveDns/src/passivedns.hpp
++++ b/src/plugins/process/passiveDns/src/passivedns.hpp
+@@ -22,6 +22,7 @@
+ 
+ #include <dns-utils.hpp>
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -83,12 +84,12 @@ struct RecordExtPassiveDNS : public RecordExt {
+ 			return -1;
+ 		}
+ 
+-		*(uint16_t*) (buffer) = ntohs(id);
+-		*(uint32_t*) (buffer + 2) = ntohl(rr_ttl);
+-		*(uint16_t*) (buffer + 6) = ntohs(atype);
++		store_unaligned<uint16_t>(buffer, ntohs(id));
++		store_unaligned<uint32_t>(buffer + 2, ntohl(rr_ttl));
++		store_unaligned<uint16_t>(buffer + 6, ntohs(atype));
+ 		buffer[8] = rdata_len;
+ 		if (ip_version == 4) {
+-			*(uint32_t*) (buffer + 9) = ntohl(ip.v4);
++			store_unaligned<uint32_t>(buffer + 9, ntohl(ip.v4));
+ 		} else {
+ 			memcpy(buffer + 9, ip.v6, sizeof(ip.v6));
+ 		}
+diff --git a/src/plugins/process/quic/src/quic.hpp b/src/plugins/process/quic/src/quic.hpp
+index 6205691..db9c905 100644
+--- a/src/plugins/process/quic/src/quic.hpp
++++ b/src/plugins/process/quic/src/quic.hpp
+@@ -250,11 +250,11 @@ struct RecordExtQUIC : public RecordExt {
+ 
+ 		pos += variable2ipfix_buffer(buffer + pos, (uint8_t*) sni, len_sni);
+ 		pos += variable2ipfix_buffer(buffer + pos, (uint8_t*) user_agent, len_user_agent);
+-		*(uint32_t*) (buffer + pos) = htonl(quic_version);
++		store_unaligned<uint32_t>(buffer + pos, htonl(quic_version));
+ 		pos += len_version;
+-		*(uint32_t*) (buffer + pos) = htonl(quic_client_version);
++		store_unaligned<uint32_t>(buffer + pos, htonl(quic_client_version));
+ 		pos += len_client_version;
+-		*(uint64_t*) (buffer + pos) = htobe64(quic_token_length);
++		store_unaligned<uint64_t>(buffer + pos, htobe64(quic_token_length));
+ 		pos += len_token_length;
+ 		// original client connection ID
+ 		pos += variable2ipfix_buffer(buffer + pos, (uint8_t*) occid, occid_length);
+@@ -270,7 +270,7 @@ struct RecordExtQUIC : public RecordExt {
+ 
+ 		*(uint8_t*) (buffer + pos) = quic_zero_rtt;
+ 		pos += 1;
+-		*(uint16_t*) (buffer + pos) = htons(server_port);
++		store_unaligned<uint16_t>(buffer + pos, htons(server_port));
+ 		pos += len_server_port;
+ 		// Packet types
+ 		pos += basiclist.FillBuffer(
+diff --git a/src/plugins/process/rtsp/src/rtsp.hpp b/src/plugins/process/rtsp/src/rtsp.hpp
+index 6b05aea..7e937a8 100644
+--- a/src/plugins/process/rtsp/src/rtsp.hpp
++++ b/src/plugins/process/rtsp/src/rtsp.hpp
+@@ -22,6 +22,7 @@
+ #endif
+ 
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -120,7 +121,7 @@ struct RecordExtRTSP : public RecordExt {
+ 		total_length += length + 1;
+ 
+ 		// Response code
+-		*(uint16_t*) (buffer + total_length) = ntohs(code);
++		store_unaligned<uint16_t>(buffer + total_length, ntohs(code));
+ 		total_length += 2;
+ 
+ 		// Server
+diff --git a/src/plugins/process/sip/src/sip.hpp b/src/plugins/process/sip/src/sip.hpp
+index f4211f8..f359cbc 100644
+--- a/src/plugins/process/sip/src/sip.hpp
++++ b/src/plugins/process/sip/src/sip.hpp
+@@ -21,6 +21,7 @@
+ #endif
+ 
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -380,8 +381,8 @@ struct RecordExtSIP : public RecordExt {
+ 		if (total_length + length + 1 > size) {
+ 			return -1;
+ 		}
+-		*(uint16_t*) (buffer) = ntohs(msg_type);
+-		*(uint16_t*) (buffer + 2) = ntohs(status_code);
++		store_unaligned<uint16_t>(buffer, ntohs(msg_type));
++		store_unaligned<uint16_t>(buffer + 2, ntohs(status_code));
+ 
+ 		buffer[total_length] = length;
+ 		memcpy(buffer + total_length + 1, cseq, length);
+diff --git a/src/plugins/process/smtp/src/smtp.hpp b/src/plugins/process/smtp/src/smtp.hpp
+index 21de829..af0afb0 100644
+--- a/src/plugins/process/smtp/src/smtp.hpp
++++ b/src/plugins/process/smtp/src/smtp.hpp
+@@ -21,6 +21,7 @@
+ #endif
+ 
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -154,14 +155,14 @@ struct RecordExtSMTP : public RecordExt {
+ 			return -1;
+ 		}
+ 
+-		*(uint32_t*) (buffer) = ntohl(command_flags);
+-		*(uint32_t*) (buffer + 4) = ntohl(mail_cmd_cnt);
+-		*(uint32_t*) (buffer + 8) = ntohl(mail_rcpt_cnt);
+-		*(uint32_t*) (buffer + 12) = ntohl(mail_code_flags);
+-		*(uint32_t*) (buffer + 16) = ntohl(code_2xx_cnt);
+-		*(uint32_t*) (buffer + 20) = ntohl(code_3xx_cnt);
+-		*(uint32_t*) (buffer + 24) = ntohl(code_4xx_cnt);
+-		*(uint32_t*) (buffer + 28) = ntohl(code_5xx_cnt);
++		store_unaligned<uint32_t>(buffer, ntohl(command_flags));
++		store_unaligned<uint32_t>(buffer + 4, ntohl(mail_cmd_cnt));
++		store_unaligned<uint32_t>(buffer + 8, ntohl(mail_rcpt_cnt));
++		store_unaligned<uint32_t>(buffer + 12, ntohl(mail_code_flags));
++		store_unaligned<uint32_t>(buffer + 16, ntohl(code_2xx_cnt));
++		store_unaligned<uint32_t>(buffer + 20, ntohl(code_3xx_cnt));
++		store_unaligned<uint32_t>(buffer + 24, ntohl(code_4xx_cnt));
++		store_unaligned<uint32_t>(buffer + 28, ntohl(code_5xx_cnt));
+ 
+ 		length = 32;
+ 		buffer[length++] = domain_len;
+diff --git a/src/plugins/process/ssdp/src/ssdp.hpp b/src/plugins/process/ssdp/src/ssdp.hpp
+index a340b67..e3ad525 100644
+--- a/src/plugins/process/ssdp/src/ssdp.hpp
++++ b/src/plugins/process/ssdp/src/ssdp.hpp
+@@ -21,6 +21,7 @@
+ #endif
+ 
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -89,11 +90,11 @@ struct RecordExtSSDP : public RecordExt {
+ 			return -1;
+ 		}
+ 
+-		*(uint16_t*) (buffer) = ntohs(port);
++		store_unaligned<uint16_t>(buffer, ntohs(port));
+ 
+ 		if (nt_len >= 255) {
+ 			buffer[length++] = 255;
+-			*(uint16_t*) (buffer + length) = ntohs(nt_len);
++			store_unaligned<uint16_t>(buffer + length, ntohs(nt_len));
+ 			length += sizeof(uint16_t);
+ 		} else {
+ 			buffer[length++] = nt_len;
+@@ -107,7 +108,7 @@ struct RecordExtSSDP : public RecordExt {
+ 
+ 		if (st_len >= 255) {
+ 			buffer[length++] = 255;
+-			*(uint16_t*) (buffer + length) = ntohs(st_len);
++			store_unaligned<uint16_t>(buffer + length, ntohs(st_len));
+ 			length += sizeof(uint16_t);
+ 		} else {
+ 			buffer[length++] = st_len;
+diff --git a/src/plugins/process/tls/src/tls.cpp b/src/plugins/process/tls/src/tls.cpp
+index 96de190..ec5bf1a 100644
+--- a/src/plugins/process/tls/src/tls.cpp
++++ b/src/plugins/process/tls/src/tls.cpp
+@@ -302,7 +302,7 @@ static std::string get_ja4_string(const TLSParser& parser, uint8_t ip_proto)
+ 	const char protocol = ip_proto == UDP_ID ? 'q' : 't';
+ 
+ 	char version_label[3];
+-	*(uint16_t*) version_label = *(uint16_t*) get_version_label(parser);
++	memcpy(version_label, get_version_label(parser), sizeof(uint16_t));
+ 	version_label[2] = 0;
+ 
+ 	const char sni_label = parser.get_server_names().empty() ? 'i' : 'd';
+diff --git a/src/plugins/process/tls/src/tls.hpp b/src/plugins/process/tls/src/tls.hpp
+index 294034a..d02759c 100644
+--- a/src/plugins/process/tls/src/tls.hpp
++++ b/src/plugins/process/tls/src/tls.hpp
+@@ -117,7 +117,7 @@ struct RecordExtTLS : public RecordExt {
+ 			return -1;
+ 		}
+ 
+-		*(uint16_t*) buffer = ntohs(version);
++		store_unaligned<uint16_t>(buffer, ntohs(version));
+ 		pos += 2;
+ 
+ 		pos += variable2ipfix_buffer(buffer + pos, (uint8_t*) sni, sni_len);
+diff --git a/src/plugins/process/vlan/src/vlan.hpp b/src/plugins/process/vlan/src/vlan.hpp
+index f12abfd..8bdabb5 100644
+--- a/src/plugins/process/vlan/src/vlan.hpp
++++ b/src/plugins/process/vlan/src/vlan.hpp
+@@ -23,6 +23,7 @@
+ #include <string>
+ 
+ #include <ipfixprobe/flowifc.hpp>
++#include <ipfixprobe/utils.hpp>
+ #include <ipfixprobe/ipfix-elements.hpp>
+ #include <ipfixprobe/packet.hpp>
+ #include <ipfixprobe/processPlugin.hpp>
+@@ -63,7 +64,7 @@ struct RecordExtVLAN : public RecordExt {
+ 			return -1;
+ 		}
+ 
+-		*reinterpret_cast<uint16_t*>(buffer) = htons(vlan_id);
++		store_unaligned<uint16_t>(buffer, htons(vlan_id));
+ 		return LEN;
+ 	}
+ 
+-- 
+2.53.0
+
