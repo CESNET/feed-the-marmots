@@ -1,0 +1,122 @@
+From 6ab2b13261ae58719bdc289702d067c4f11e89aa Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 21 Oct 2026 18:33:06 +0200
+Subject: [PATCH] unirec: avoid unaligned access to variable-length field
+ headers
+
+Each variable-length field has a 16-bit offset and a 16-bit length in
+the static part of the record, right after the static fields and
+without padding. If the static fields have an odd total size, all these
+headers are at odd offsets, e.g. with ipfixprobe's netbios plugin, whose
+NB_SUFFIX is a single uint8 field. Records received from libtrap are not
+aligned at all, so this also happens with an even size.
+ur_get_ptr_by_id(), ur_get_var_offset(), ur_get_var_len() and their
+setters access the headers through uint16_t pointers.
+
+On architectures without unaligned access (e.g. MIPS32) such accesses
+raise SIGBUS, or are slowly emulated by the kernel on each access.
+
+Adds ur_load_u16() and ur_store_u16() helpers that copy the value with
+memcpy(), which the compiler turns into plain loads and stores where
+unaligned access is allowed, and uses them in these macros. The record
+format does not change.
+
+Static fields accessed through ur_get() and ur_set() and array elements
+accessed through ur_array_get(), ur_array_set() and ur_array_append()
+still use typed pointers.
+
+Upstream-Status: Pending
+---
+ unirec/include/unirec/unirec.h | 27 +++++++++++++++++++++------
+ 1 file changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/unirec/include/unirec/unirec.h b/unirec/include/unirec/unirec.h
+index ecf5664..822c1b4 100644
+--- a/unirec/include/unirec/unirec.h
++++ b/unirec/include/unirec/unirec.h
+@@ -54,6 +54,7 @@ extern "C" {
+ #define __STDC_LIMIT_MACROS
+ #endif
+ #include <stdint.h>
++#include <string.h>
+ 
+ #include "ipaddr.h"
+ #include "macaddr.h"
+@@ -429,7 +430,7 @@ int ur_get_field_type_from_str(const char *type);
+  */
+ #define ur_get_ptr(tmplt, data, field_id) \
+    (field_id ## _T*)((char *) (ur_is_static(field_id) ? ((char *)(data) + (tmplt)->offset[field_id]) : \
+-   (char *)(data) + (tmplt)->static_size + (*((uint16_t *)((char *)(data) + (tmplt)->offset[field_id])))))
++   (char *)(data) + (tmplt)->static_size + ur_load_u16((char *)(data) + (tmplt)->offset[field_id])))
+ 
+ /** \brief Get pointer to UniRec field
+  * Get pointer to fixed or varible length UniRec field. In contrast to ur_get_ptr, field_id may
+@@ -441,7 +442,7 @@ int ur_get_field_type_from_str(const char *type);
+  */
+ #define ur_get_ptr_by_id(tmplt, data, field_id) \
+    (void *)((char *) (ur_is_static(field_id) ? ((char *)(data) + (tmplt)->offset[field_id]) : \
+-      (char *)(data) + (tmplt)->static_size + (*((uint16_t *)((char *)(data) + (tmplt)->offset[field_id])))))
++      (char *)(data) + (tmplt)->static_size + ur_load_u16((char *)(data) + (tmplt)->offset[field_id])))
+ 
+ /** \brief Set value of UniRec (static) field
+  * Set value of a fixed-length UniRec field. For variable-length fields, use ur_set_var.
+@@ -454,6 +455,20 @@ int ur_get_field_type_from_str(const char *type);
+ #define ur_set(tmplt, data, field_id, value) \
+    (*(field_id ## _T*)((char *)(data) + (tmplt)->offset[field_id]) = (value))
+ 
++/* Headers of variable-length fields (16-bit offset and length) follow the
++ * static fields without padding, so they can be at odd addresses. */
++static inline uint16_t ur_load_u16(const void *p)
++{
++   uint16_t v;
++   memcpy(&v, p, sizeof v);
++   return v;
++}
++
++static inline void ur_store_u16(void *p, uint16_t v)
++{
++   memcpy(p, &v, sizeof v);
++}
++
+ /** \brief Get offset of variable-length field in the record.
+  * Get offset of a specified variable-length field in the record. Given field has to be part of the record.
+  * \param[in] tmplt Pointer to UniRec template
+@@ -462,7 +477,7 @@ int ur_get_field_type_from_str(const char *type);
+  * \return Offset of the field in the record relative to the beginning of the record.
+  */
+ #define ur_get_var_offset(tmplt, rec, field_id) \
+-   *((uint16_t *)((char *) rec + tmplt->offset[field_id]))
++   ur_load_u16((char *) rec + tmplt->offset[field_id])
+ 
+ /** \brief Get size of a variable sized field in the record.
+  * Get size of a variable-length field in the record. Given field has to be part of the record.
+@@ -472,7 +487,7 @@ int ur_get_field_type_from_str(const char *type);
+  * \return Length of the field in the record in bytes.
+  */
+ #define ur_get_var_len(tmplt, rec, field_id) \
+-   *((uint16_t *)((char *) rec + tmplt->offset[field_id] + 2))
++   ur_load_u16((char *) rec + tmplt->offset[field_id] + 2)
+ 
+ /** \brief Set size of variable-length field in the record.
+  * Set size of specified variable-length field in the record. Field has to be part of the record. It does
+@@ -483,7 +498,7 @@ int ur_get_field_type_from_str(const char *type);
+  * \param[in] len The value the length should be set to.
+  */
+ #define ur_set_var_len(tmplt, rec, field_id, len) \
+-   *((uint16_t *)((char *) rec + tmplt->offset[field_id] + 2)) = (uint16_t) len
++   ur_store_u16((char *) rec + tmplt->offset[field_id] + 2, (uint16_t) (len))
+ 
+ /** \brief Set offset of variable-length field in the record.
+  * Set offset of specified variable-length field in the record. Field has to be part of the record. It does
+@@ -494,7 +509,7 @@ int ur_get_field_type_from_str(const char *type);
+  * \param[in] offset_val The value the offset should be set to.
+  */
+ #define ur_set_var_offset(tmplt, rec, field_id, offset_val) \
+-   *((uint16_t *)((char *) rec + tmplt->offset[field_id])) = (uint16_t) offset_val
++   ur_store_u16((char *) rec + tmplt->offset[field_id], (uint16_t) (offset_val))
+ 
+ /** \brief Get length of UniRec field
+  * Get actual length of fixed or variable-length UniRec field.
+-- 
+2.53.0
+
