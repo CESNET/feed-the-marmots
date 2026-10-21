@@ -5,13 +5,15 @@ config IPFIXPROBE_FLOW_CACHE_SIZE
 	int "Default flow cache size"
 	help
 	  Default size of the flow cache as an exponent of 2.
+	  Default is 10 (1024 entries).
 	  Can be changed at runtime with the cache_size UCI option.
-	default 14
+	default 10
 
 config IPFIXPROBE_FLOW_CACHELINE_SIZE
 	int "Default flow cache line size"
 	help
 	  Default size of the flow cache line as an exponent of 2.
+	  Default is 2 (4 entries).
 	  Can be changed at runtime with the cache_line UCI option.
 	default 2
 endmenu

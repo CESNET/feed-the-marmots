@@ -13,8 +13,10 @@
 #      unirec_ifc     - libtrap interface specifier(s), default: u:ipfixprobe-<profile>
 #      unirec_plugins - plugin-interface mapping, e.g. '(dns,http),tls' for two interfaces,
 #                       default: all enabled plugins exported to one interface
-#      cache_size   - size of flow cache as exponent of 2, default: 1024
-#      cache_line   - size of flow cache line as exponent of 2, default: 4
+#      cache_size   - flow cache size as an exponent N, the cache has 2^N entries (4-30),
+#                     default: 10 (1024 entries)
+#      cache_line   - flow cache line size as an exponent N, a line has 2^N entries,
+#                     default: 2 (4 entries)
 #      active_timeout   - active timeout in seconds, default: 300
 #      inactive_timeout - inactive timeout in seconds, default: 30
 #      link              - unsigned integer as identification of link/router
