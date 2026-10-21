@@ -32,7 +32,7 @@ index 57082b7..f90c027 100644
 --- a/libtrap/src/ifc_file.c
 +++ b/libtrap/src/ifc_file.c
 @@ -643,9 +643,12 @@ static inline void finish_buffer(file_buffer_t *buffer)
-
+ 
  static inline void insert_into_buffer(file_buffer_t *buffer, const void *data, uint16_t size)
  {
 -   uint16_t *msize = (uint16_t *)(buffer->data + buffer->wr_index);
@@ -46,7 +46,7 @@ index 57082b7..f90c027 100644
 +   memcpy(msg + sizeof(size_be), data, size);
     buffer->wr_index += (size + sizeof(size));
  }
-
+ 
 diff --git a/libtrap/src/trap.c b/libtrap/src/trap.c
 index 449fa2a..3289777 100644
 --- a/libtrap/src/trap.c
@@ -74,7 +74,7 @@ index 449fa2a..3289777 100644
     if (offset != buffer_size) {
        VERBOSE(CL_ERROR, "Not enough data or some headers are malformed.");
 @@ -294,7 +292,9 @@ static inline int trap_read_from_buffer(trap_ctx_priv_t *ctx, uint32_t ifc_idx,
-
+ 
     if (ifc->buffer_unread_bytes > 0) {
        /* Get message from buffer. */
 -      (*size) = ntohs(*((uint16_t *) ifc->buffer_pointer));
@@ -82,7 +82,7 @@ index 449fa2a..3289777 100644
 +      memcpy(size, ifc->buffer_pointer, sizeof(*size));
 +      (*size) = ntohs(*size);
        (*data) = (ifc->buffer_pointer + sizeof(*size));
-
+ 
        uint32_t msg_size = (*size) + sizeof(*size);
 diff --git a/libtrap/src/trap_container.h b/libtrap/src/trap_container.h
 index 250505e..d682a76 100644
@@ -94,14 +94,14 @@ index 250505e..d682a76 100644
      uint16_t size_16b = size;
 +    uint16_t size_be = htons(size_16b);
 +    char* ptr = &t_cont->buffer[t_cont->used_bytes];
-
+ 
 -    uint16_t* ptr = (uint16_t*)&t_cont->buffer[t_cont->used_bytes];
 -    *ptr = htons(size_16b);
 -    memcpy((void*)(ptr + 1), data, size_16b);
 +    /* Messages are not aligned, the header must not be accessed directly. */
 +    memcpy(ptr, &size_be, sizeof(size_be));
 +    memcpy(ptr + sizeof(size_be), data, size_16b);
-
+ 
      t_cont->used_bytes += (size_16b + sizeof(size_16b));
      t_cont->size++;
 @@ -208,15 +210,14 @@ t_cont_set_seq_num(struct trap_container_s* t_cont, uint64_t value)
@@ -114,7 +114,7 @@ index 250505e..d682a76 100644
      uint32_t header = htonl(t_cont->used_bytes - TRAP_HEADER_SIZE);
 +    uint16_t size = t_cont->size;
      t_cont->idx = idx;
-
+ 
 -    *buffer = header;
 -    *seq = t_cont->seq_num;
 -    *size = t_cont->size;
@@ -123,6 +123,6 @@ index 250505e..d682a76 100644
 +    memcpy(&t_cont->buffer[4], &t_cont->seq_num, sizeof(t_cont->seq_num));
 +    memcpy(&t_cont->buffer[12], &size, sizeof(size));
  }
-
+ 
  #endif /* TRAP_CONTAINER_H_ */
 \ No newline at end of file

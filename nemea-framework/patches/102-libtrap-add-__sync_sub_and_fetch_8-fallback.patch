@@ -22,7 +22,7 @@ Upstream-Status: Pending
 @@ -143,6 +143,14 @@ uint64_t __sync_add_and_fetch_8(uint64_t
     return tmp;
  }
-
+ 
 +uint64_t __sync_sub_and_fetch_8(uint64_t *ptr, uint64_t value)
 +{
 +   pthread_mutex_lock(&atomic_mutex);
@@ -37,11 +37,11 @@ Upstream-Status: Pending
 --- a/libtrap/src/trap_internal.h
 +++ b/libtrap/src/trap_internal.h
 @@ -373,6 +373,8 @@ uint64_t __sync_fetch_and_add_8(uint64_t
-
+ 
  uint64_t __sync_add_and_fetch_8(uint64_t *ptr, uint64_t value);
-
+ 
 +uint64_t __sync_sub_and_fetch_8(uint64_t *ptr, uint64_t value);
 +
  uint64_t __sync_or_and_fetch_8(uint64_t *ptr, uint64_t value);
-
+ 
  uint64_t __sync_and_and_fetch_8(uint64_t *ptr, uint64_t value);

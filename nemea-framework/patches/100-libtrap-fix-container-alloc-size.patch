@@ -27,3 +27,4 @@ Upstream-Status: Pending [https://github.com/CESNET/Nemea-Framework/pull/246]
 +    t_cont->buffer = malloc(container_buff_len);
      return t_cont->buffer ? 0 : 1;
  }
+ 
