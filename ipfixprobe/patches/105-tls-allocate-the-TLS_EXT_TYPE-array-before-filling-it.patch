@@ -1,0 +1,36 @@
+From f2e23adaeb45331c28854b1d247c03a981337e08 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 21 Oct 2026 21:31:38 +0200
+Subject: [PATCH 105/105] tls: allocate the TLS_EXT_TYPE array before filling
+ it
+
+fill_unirec() allocates the QUIC_TLS_EXT_TYPE array instead of the
+TLS_EXT_TYPE array that it fills afterwards. The allocation fails,
+because the field is not part of the TLS template, and the array is
+then grown by ur_array_set() one element at a time, which moves the
+rest of the record on every element.
+
+Allocates the TLS_EXT_TYPE array instead. The exported data does not
+change.
+
+Upstream-Status: Pending
+---
+ src/plugins/process/tls/src/tls.hpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/plugins/process/tls/src/tls.hpp b/src/plugins/process/tls/src/tls.hpp
+index 9a84433..294034a 100644
+--- a/src/plugins/process/tls/src/tls.hpp
++++ b/src/plugins/process/tls/src/tls.hpp
+@@ -80,7 +80,7 @@ struct RecordExtTLS : public RecordExt {
+ 		ur_set_string(tmplt, record, F_TLS_ALPN, alpn);
+ 		ur_set_var(tmplt, record, F_TLS_JA3, ja3, sizeof(ja3));
+ 		ur_set_string(tmplt, record, F_TLS_JA4, ja4);
+-		ur_array_allocate(tmplt, record, F_QUIC_TLS_EXT_TYPE, extensions_buffer_size);
++		ur_array_allocate(tmplt, record, F_TLS_EXT_TYPE, extensions_buffer_size);
+ 		for (auto i = 0U; i < extensions_buffer_size; i++) {
+ 			ur_array_set(tmplt, record, F_TLS_EXT_TYPE, i, extension_types[i]);
+ 		}
+-- 
+2.53.0
+

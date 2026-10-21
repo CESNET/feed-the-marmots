@@ -1,0 +1,52 @@
+From f8f1c33175a2cc3905194f19a5dacd21dbd9fb5a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 21 Oct 2026 21:10:12 +0200
+Subject: [PATCH] unirec: avoid unaligned access to array elements
+
+Array fields are variable-length fields, so their data starts at an
+arbitrary offset in the record, e.g. after a string with an odd length.
+ur_array_set() and ur_array_append() store the element through a typed
+pointer to the element type.
+
+On architectures without unaligned access (e.g. MIPS32) such accesses
+raise SIGBUS, or are slowly emulated by the kernel on each access.
+
+Makes both macros copy the element with memcpy() instead. The element
+is first converted to the element type of the field, as with the
+previous assignment. The record format does not change.
+
+ur_array_get() is not changed, because it is an lvalue and can be used
+as one by existing code.
+
+Upstream-Status: Pending
+---
+ unirec/include/unirec/unirec.h | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/unirec/include/unirec/unirec.h b/unirec/include/unirec/unirec.h
+index 822c1b4..0dd4f6b 100644
+--- a/unirec/include/unirec/unirec.h
++++ b/unirec/include/unirec/unirec.h
+@@ -582,7 +582,8 @@ static inline void ur_store_u16(void *p, uint16_t v)
+  */
+ #define ur_array_set(tmplt, rec, field_id, index, element) \
+    if ((index) * ur_array_get_elem_size(field_id) < ur_get_var_len(tmplt, rec, field_id) || ur_array_resize(tmplt, rec, field_id, (index + 1) * ur_array_get_elem_size(field_id)) == UR_OK) { \
+-      (((field_id ## _T)((char *)(ur_get_ptr_by_id(tmplt, rec, field_id))))[index] = (element)); \
++      __typeof__(((field_id ## _T) 0)[0]) ur_array_elem_ = (element); \
++      memcpy((char *) ur_get_ptr_by_id(tmplt, rec, field_id) + (index) * sizeof(ur_array_elem_), &ur_array_elem_, sizeof(ur_array_elem_)); \
+    }
+ 
+ /**
+@@ -595,7 +596,8 @@ static inline void ur_store_u16(void *p, uint16_t v)
+  */
+ #define ur_array_append(tmplt, rec, field_id, element) \
+    if (ur_array_resize(tmplt, rec, field_id, (ur_array_get_elem_cnt(tmplt, rec, field_id) + 1) * ur_array_get_elem_size(field_id)) == UR_OK) { \
+-      (((field_id ## _T)((char *)(ur_get_ptr_by_id(tmplt, rec, field_id))))[ur_array_get_elem_cnt(tmplt, rec, field_id) - 1] = (element)); \
++      __typeof__(((field_id ## _T) 0)[0]) ur_array_elem_ = (element); \
++      memcpy((char *) ur_get_ptr_by_id(tmplt, rec, field_id) + (ur_array_get_elem_cnt(tmplt, rec, field_id) - 1) * sizeof(ur_array_elem_), &ur_array_elem_, sizeof(ur_array_elem_)); \
+    }
+ 
+ /**
+-- 
+2.53.0
+
