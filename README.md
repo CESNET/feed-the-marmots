@@ -26,6 +26,8 @@ Then update and install it:
 | `ipfixprobe-output-unirec` | UniRec output plugin over a NEMEA libtrap interface |
 | `ipfixprobe-input-pcap` | PCAP input plugin |
 | `luci-app-ipfixprobe` | LuCI configuration of ipfixprobe profiles |
+| `marmotd` | Marmot network monitoring daemon, built from the marmot repository |
+| `luci-app-marmot` | LuCI overview and setup of marmotd |
 | `libtrap` | NEMEA communication library (built without TLS) |
 | `libtrap-openssl` | Drop-in replacement for `libtrap` with the TLS interface (requires OpenSSL) |
 | `libunirec` | NEMEA UniRec library |

@@ -1,0 +1,105 @@
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=marmotd
+PKG_RELEASE:=1
+
+PKG_SOURCE_PROTO:=git
+PKG_SOURCE_URL:=https://github.com/CESNET/marmot.git
+PKG_SOURCE_DATE:=2026-10-28
+PKG_SOURCE_VERSION:=d9c746a9d27c629f972f1c72138867b7ba751d46
+PKG_MIRROR_HASH:=skip
+
+PKG_MAINTAINER:=Dávid Benko <benko@cesnet.cz>
+
+# uclient.h includes the header of ustream-ssl, which the daemon loads at run time.
+PKG_BUILD_DEPENDS:=ustream-ssl
+PKG_BUILD_PARALLEL:=1
+
+include $(INCLUDE_DIR)/package.mk
+include $(INCLUDE_DIR)/cmake.mk
+
+define Package/marmotd
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=Marmot
+  URL:=https://github.com/CESNET/marmot
+  TITLE:=Network monitoring daemon
+  DEPENDS:=+libstdcpp +libubox +libubus +libuci +libblobmsg-json +libjson-c +libuclient
+endef
+
+# TODO: update the description
+define Package/marmotd/description
+  Simple network monitoring daemon
+endef
+
+define Package/marmotd/conffiles
+/etc/config/marmot
+endef
+
+# The default postinst only starts a service, which does nothing for one that runs. An upgrade
+# has to restart marmotd, or it goes on with the binary that was replaced.
+define Package/marmotd/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || [ "$${PKG_UPGRADE}" != 1 ] || /etc/init.d/marmot restart
+exit 0
+endef
+
+define Package/luci-app-marmot
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
+  URL:=https://github.com/CESNET/marmot
+  TITLE:=LuCI app for Marmot
+  DEPENDS:=+marmotd +luci-base
+  PKGARCH:=all
+endef
+
+define Package/luci-app-marmot/description
+  User interface for the Marmot network monitoring daemon
+endef
+
+CMAKE_OPTIONS += \
+	-DMARMOT_BUILD_TESTS=OFF \
+	-DMARMOT_MOD_FLOWS=OFF \
+	-DMARMOT_MOD_SNMP=OFF \
+	-DMARMOT_MOD_EMAIL=OFF
+
+define Package/marmotd/install
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/marmotd $(1)/usr/sbin/
+
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/etc/init.d/marmot $(1)/etc/init.d/
+
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) $(PKG_BUILD_DIR)/files/etc/config/marmot $(1)/etc/config/
+
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/ntp
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/etc/hotplug.d/ntp/25-marmot $(1)/etc/hotplug.d/ntp/
+
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/lib/upgrade/keep.d/marmot $(1)/lib/upgrade/keep.d/
+endef
+
+# The LuCI sources are in the repository of the daemon, so that the versions match.
+define Package/luci-app-marmot/install
+	$(INSTALL_DIR) $(1)/www
+	if [ -d $(PKG_BUILD_DIR)/luci-app-marmot/htdocs ]; then \
+		$(CP) $(PKG_BUILD_DIR)/luci-app-marmot/htdocs/. $(1)/www/; \
+	fi
+	if [ -d $(PKG_BUILD_DIR)/luci-app-marmot/root ]; then \
+		$(CP) $(PKG_BUILD_DIR)/luci-app-marmot/root/. $(1)/; \
+	fi
+endef
+
+define Package/luci-app-marmot/postinst
+[ -n "$${IPKG_INSTROOT}" ] || {
+	rm -f /tmp/luci-indexcache.*
+	rm -rf /tmp/luci-modulecache/
+	/etc/init.d/rpcd reload 2>/dev/null
+	exit 0
+}
+endef
+
+$(eval $(call BuildPackage,marmotd))
+$(eval $(call BuildPackage,luci-app-marmot))

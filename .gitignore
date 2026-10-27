@@ -1,0 +1,2 @@
+# Points a local build at a checkout of marmot (CONFIG_SRC_TREE_OVERRIDE).
+/marmotd/git-src
