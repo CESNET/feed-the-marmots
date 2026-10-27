@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(vars.CI_BUILD_OPENWRT_TARGETS || '["mediatek/filogic", "ramips/mt7621", "x86/64"]') }}
+        target: ${{ fromJSON(vars.CI_BUILD_OPENWRT_TARGETS || '["mediatek/filogic", "ramips/mt7621", "x86/64", "ipq40xx/generic", "ath79/generic"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
