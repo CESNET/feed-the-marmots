@@ -25,6 +25,9 @@ define Package/marmotd
   URL:=https://github.com/CESNET/marmot
   TITLE:=Network monitoring daemon
   DEPENDS:=+libstdcpp +libubox +libubus +libuci +libblobmsg-json +libjson-c +libuclient +ca-bundle +kmod-nf-conntrack-netlink
+  # nlbwmon zeroes the conntrack counters that the traffic source reads. CONFLICTS does not reach
+  # apk packages, a dependency with "!" does.
+  EXTRA_DEPENDS:=!nlbwmon (>=0)
 endef
 
 # TODO: update the description
