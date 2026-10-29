@@ -24,7 +24,7 @@ define Package/marmotd
   SUBMENU:=Marmot
   URL:=https://github.com/CESNET/marmot
   TITLE:=Network monitoring daemon
-  DEPENDS:=+libstdcpp +libubox +libubus +libuci +libblobmsg-json +libjson-c +libuclient +ca-bundle
+  DEPENDS:=+libstdcpp +libubox +libubus +libuci +libblobmsg-json +libjson-c +libuclient +ca-bundle +kmod-nf-conntrack-netlink
 endef
 
 # TODO: update the description
