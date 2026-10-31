@@ -14,6 +14,7 @@ PKG_MAINTAINER:=Dávid Benko <benko@cesnet.cz>
 # uclient.h includes the header of ustream-ssl, which the daemon loads at run time.
 PKG_BUILD_DEPENDS:=ustream-ssl
 PKG_BUILD_PARALLEL:=1
+PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_marmot-mod-flows
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
@@ -47,6 +48,42 @@ define Package/marmotd/postinst
 exit 0
 endef
 
+define Package/marmot-mod-flows
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=Marmot
+  URL:=https://github.com/CESNET/marmot
+  TITLE:=Flow analysis for Marmot
+  DEPENDS:=+marmotd +libtrap +libunirec +ipfixprobe +ipfixprobe-output-unirec
+endef
+
+define Package/marmot-mod-flows/description
+  Plugin of marmotd that reads the flows of ipfixprobe and learns open
+  ports, SSH banners and mDNS names of the devices from them. It sets up
+  the ipfixprobe profile marmot for the monitored networks.
+endef
+
+# marmotd loads the plugin at start, so a running marmotd is restarted (one that is stopped or
+# disabled stays so). Removing the plugin deletes the profile that it made and restarts marmotd,
+# which drops the plugin.
+define Package/marmot-mod-flows/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	/etc/init.d/marmot running && /etc/init.d/marmot restart
+}
+exit 0
+endef
+
+define Package/marmot-mod-flows/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	uci -q delete ipfixprobe.marmot && uci commit ipfixprobe
+	[ -x /etc/init.d/ipfixprobe ] && /etc/init.d/ipfixprobe reload
+	/etc/init.d/marmot running && /etc/init.d/marmot restart
+}
+exit 0
+endef
+
 define Package/luci-app-marmot
   SECTION:=luci
   CATEGORY:=LuCI
@@ -63,7 +100,7 @@ endef
 
 CMAKE_OPTIONS += \
 	-DMARMOT_BUILD_TESTS=OFF \
-	-DMARMOT_MOD_FLOWS=OFF \
+	-DMARMOT_MOD_FLOWS=$(if $(CONFIG_PACKAGE_marmot-mod-flows),ON,OFF) \
 	-DMARMOT_MOD_SNMP=OFF \
 	-DMARMOT_MOD_EMAIL=OFF
 
@@ -82,6 +119,14 @@ define Package/marmotd/install
 
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/lib/upgrade/keep.d/marmot $(1)/lib/upgrade/keep.d/
+endef
+
+define Package/marmot-mod-flows/install
+	$(INSTALL_DIR) $(1)/usr/lib/marmot/modules
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/marmot/modules/flows.so $(1)/usr/lib/marmot/modules/
+
+	$(INSTALL_DIR) $(1)/usr/libexec
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/libexec/marmot-flows-profile $(1)/usr/libexec/
 endef
 
 # The LuCI sources are in the repository of the daemon, so that the versions match.
@@ -105,4 +150,5 @@ define Package/luci-app-marmot/postinst
 endef
 
 $(eval $(call BuildPackage,marmotd))
+$(eval $(call BuildPackage,marmot-mod-flows))
 $(eval $(call BuildPackage,luci-app-marmot))
