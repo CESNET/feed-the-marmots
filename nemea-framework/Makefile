@@ -22,6 +22,12 @@ PKG_CONFIG_DEPENDS:= \
 	CONFIG_NEMEA_LIBTRAP_BUFFER_SIZE \
 	CONFIG_NEMEA_LIBTRAP_IFC_MAX_CLIENTS
 
+# The values are empty while libtrap is not selected (its menu is hidden), but a package that
+# depends on it is still built first. Keep the defaults in sync with Config.in.
+LIBTRAP_BUFFER_COUNT:=$(or $(CONFIG_NEMEA_LIBTRAP_BUFFER_COUNT),50)
+LIBTRAP_BUFFER_SIZE:=$(or $(CONFIG_NEMEA_LIBTRAP_BUFFER_SIZE),5000)
+LIBTRAP_IFC_MAX_CLIENTS:=$(or $(CONFIG_NEMEA_LIBTRAP_IFC_MAX_CLIENTS),8)
+
 include $(INCLUDE_DIR)/package.mk
 
 define Package/nemea-framework/Default
@@ -133,9 +139,9 @@ CONFIGURE_ARGS += \
 	--disable-examples \
 	--disable-tests \
 	--without-libxml2 \
-	--with-ifcbuffercount=$(CONFIG_NEMEA_LIBTRAP_BUFFER_COUNT) \
-	--with-ifcbuffersize=$(CONFIG_NEMEA_LIBTRAP_BUFFER_SIZE) \
-	--with-ifcmaxclients=$(CONFIG_NEMEA_LIBTRAP_IFC_MAX_CLIENTS)
+	--with-ifcbuffercount=$(LIBTRAP_BUFFER_COUNT) \
+	--with-ifcbuffersize=$(LIBTRAP_BUFFER_SIZE) \
+	--with-ifcmaxclients=$(LIBTRAP_IFC_MAX_CLIENTS)
 
 # The OpenSSL variant only builds libtrap.
 ifeq ($(BUILD_VARIANT),openssl)
