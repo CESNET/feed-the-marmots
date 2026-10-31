@@ -1,0 +1,37 @@
+From 2297a5ea9ada21260dcc7c1963871783db17105a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Sat, 31 Oct 2026 21:41:26 +0100
+Subject: [PATCH] parser: fix the names of the 1024-1517 and 1518-2047 size
+ buckets
+
+The packet size histogram counts packets of exactly 1518 bytes, a
+full-sized untagged Ethernet frame, in the bucket named "1519-2047",
+and the bucket below it is named "1024-1518" although it ends at 1517.
+
+Renames the buckets to "1024-1517" and "1518-2047", so every name
+matches the sizes counted in the bucket.
+
+Upstream-Status: Pending
+---
+ include/ipfixprobe/parser-stats.hpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/include/ipfixprobe/parser-stats.hpp b/include/ipfixprobe/parser-stats.hpp
+index c706c9c..e64cc5c 100644
+--- a/include/ipfixprobe/parser-stats.hpp
++++ b/include/ipfixprobe/parser-stats.hpp
+@@ -80,9 +80,9 @@ public:
+ 		} else if (bucket == 4) {
+ 			return "512-1023";
+ 		} else if (bucket == 5) {
+-			return "1024-1518";
++			return "1024-1517";
+ 		} else if (bucket == 6) {
+-			return "1519-2047";
++			return "1518-2047";
+ 		} else if (bucket == 7) {
+ 			return "2048-4095";
+ 		} else if (bucket == 8) {
+-- 
+2.53.0
+
