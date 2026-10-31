@@ -54,7 +54,7 @@ define Package/marmot-mod-flows
   SUBMENU:=Marmot
   URL:=https://github.com/CESNET/marmot
   TITLE:=Flow analysis for Marmot
-  DEPENDS:=+marmotd +libtrap +libunirec +ipfixprobe +ipfixprobe-output-unirec
+  DEPENDS:=+marmotd +libtrap +libunirec +libatomic +ipfixprobe +ipfixprobe-output-unirec
 endef
 
 define Package/marmot-mod-flows/description
