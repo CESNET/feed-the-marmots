@@ -1,0 +1,101 @@
+From 34105bc0e8d86dcbbf6ea5b47ab7e903080141f4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Sat, 31 Oct 2026 15:58:20 +0100
+Subject: [PATCH] parser: share the packet size lookup table of the VLAN
+ statistics
+
+Every PacketSizeHistogram held its own 8 KiB lookup table from packet
+size to bucket and filled it in its constructor. ParserStats has one
+histogram per VLAN ID, so each input plugin carried 4096 copies of the
+same table: 32 MiB of resident memory per input interface.
+
+Builds the table once at compile time as a static constexpr member.
+The bucket of every size stays the same. ParserStats shrinks from
+35.5 MB to 2 MB on x86-64.
+
+Upstream-Status: Pending
+---
+ include/ipfixprobe/parser-stats.hpp | 56 ++++++++++++++---------------
+ 1 file changed, 27 insertions(+), 29 deletions(-)
+
+diff --git a/include/ipfixprobe/parser-stats.hpp b/include/ipfixprobe/parser-stats.hpp
+index 970560c..c706c9c 100644
+--- a/include/ipfixprobe/parser-stats.hpp
++++ b/include/ipfixprobe/parser-stats.hpp
+@@ -47,37 +47,10 @@ public:
+ 		uint64_t bytes = 0;
+ 	};
+ 
+-	PacketSizeHistogram()
+-	{
+-		for (uint16_t bucketID = 0; bucketID < 8192; ++bucketID) {
+-			if (bucketID <= 64) {
+-				m_size_to_bucket[bucketID] = 0;
+-			} else if (bucketID < 128) {
+-				m_size_to_bucket[bucketID] = 1;
+-			} else if (bucketID < 256) {
+-				m_size_to_bucket[bucketID] = 2;
+-			} else if (bucketID < 512) {
+-				m_size_to_bucket[bucketID] = 3;
+-			} else if (bucketID < 1024) {
+-				m_size_to_bucket[bucketID] = 4;
+-			} else if (bucketID < 1518) {
+-				m_size_to_bucket[bucketID] = 5;
+-			} else if (bucketID < 2048) {
+-				m_size_to_bucket[bucketID] = 6;
+-			} else if (bucketID < 4096) {
+-				m_size_to_bucket[bucketID] = 7;
+-			} else if (bucketID < 8192) {
+-				m_size_to_bucket[bucketID] = 8;
+-			} else {
+-				m_size_to_bucket[bucketID] = 9;
+-			}
+-		}
+-	}
+-
+ 	void update(uint16_t size)
+ 	{
+ 		if (size < 8192) {
+-			const std::size_t bucket = m_size_to_bucket[size];
++			const std::size_t bucket = SIZE_TO_BUCKET[size];
+ 			m_histogram[bucket].packets++;
+ 			m_histogram[bucket].bytes += size;
+ 		} else {
+@@ -119,8 +92,33 @@ public:
+ 	}
+ 
+ private:
++	static constexpr std::array<uint8_t, 8192> SIZE_TO_BUCKET = [] {
++		std::array<uint8_t, 8192> sizeToBucket {};
++		for (std::size_t size = 0; size < sizeToBucket.size(); ++size) {
++			if (size <= 64) {
++				sizeToBucket[size] = 0;
++			} else if (size < 128) {
++				sizeToBucket[size] = 1;
++			} else if (size < 256) {
++				sizeToBucket[size] = 2;
++			} else if (size < 512) {
++				sizeToBucket[size] = 3;
++			} else if (size < 1024) {
++				sizeToBucket[size] = 4;
++			} else if (size < 1518) {
++				sizeToBucket[size] = 5;
++			} else if (size < 2048) {
++				sizeToBucket[size] = 6;
++			} else if (size < 4096) {
++				sizeToBucket[size] = 7;
++			} else {
++				sizeToBucket[size] = 8;
++			}
++		}
++		return sizeToBucket;
++	}();
++
+ 	std::array<Value, HISTOGRAM_SIZE> m_histogram = {};
+-	std::array<uint8_t, 8192> m_size_to_bucket = {};
+ };
+ 
+ struct VlanStats {
+-- 
+2.53.0
+
