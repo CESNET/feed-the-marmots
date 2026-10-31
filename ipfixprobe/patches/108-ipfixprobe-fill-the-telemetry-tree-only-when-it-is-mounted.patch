@@ -1,0 +1,97 @@
+From 74d3505269d5e1a06e657d155a0744691f4a1fa3 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Sat, 31 Oct 2026 15:58:46 +0100
+Subject: [PATCH] ipfixprobe: fill the telemetry tree only when it is
+ mounted
+
+The telemetry tree is built for every run, although only AppFs (the
+-t option) makes it readable. The parser statistics of an input plugin
+register two directories, two files and two aggregated files for each
+of the 4096 VLAN IDs, which takes about 31 MB of memory per input
+interface on x86-64 with musl.
+
+Registers the telemetry files of the queue and of the input, storage
+and output plugins only when -t is given.
+
+Upstream-Status: Pending
+---
+ src/core/ipfixprobe.cpp | 34 ++++++++++++++++++++++------------
+ 1 file changed, 22 insertions(+), 12 deletions(-)
+
+diff --git a/src/core/ipfixprobe.cpp b/src/core/ipfixprobe.cpp
+index 331b6cb..6515aa4 100644
+--- a/src/core/ipfixprobe.cpp
++++ b/src/core/ipfixprobe.cpp
+@@ -315,8 +315,9 @@ bool process_plugin_args(ipxp_conf_t& conf, IpfixprobeOptParser& parser)
+ 		}
+ 	}
+ 
+-	// telemetry
++	// telemetry, filled only when AppFs (-t) makes it readable
+ 	conf.telemetry_root_node = telemetry::Directory::create();
++	const bool telemetry_enabled = !parser.m_appfs_mount_point.empty();
+ 
+ 	// Output
+ 	auto output_dir = conf.telemetry_root_node->addDir("output");
+@@ -325,10 +326,13 @@ bool process_plugin_args(ipxp_conf_t& conf, IpfixprobeOptParser& parser)
+ 		throw IPXPError("unable to initialize ring buffer");
+ 	}
+ 
+-	auto ipxRingTelemetryDir = output_dir->addDir("ipxRing");
+-	telemetry::FileOps statsOps = {[=]() { return get_ipx_ring_telemetry(output_queue); }, nullptr};
+-	auto statsFile = ipxRingTelemetryDir->addFile("stats", statsOps);
+-	conf.holder.add(statsFile);
++	if (telemetry_enabled) {
++		auto ipxRingTelemetryDir = output_dir->addDir("ipxRing");
++		telemetry::FileOps statsOps
++			= {[=]() { return get_ipx_ring_telemetry(output_queue); }, nullptr};
++		auto statsFile = ipxRingTelemetryDir->addFile("stats", statsOps);
++		conf.holder.add(statsFile);
++	}
+ 
+ 	std::shared_ptr<OutputPlugin> outputPlugin;
+ 
+@@ -338,7 +342,9 @@ bool process_plugin_args(ipxp_conf_t& conf, IpfixprobeOptParser& parser)
+ 		if (outputPlugin == nullptr) {
+ 			throw IPXPError("invalid output plugin " + output_name);
+ 		}
+-		outputPlugin->set_telemetry_dirs(output_dir);
++		if (telemetry_enabled) {
++			outputPlugin->set_telemetry_dirs(output_dir);
++		}
+ 		conf.outputPlugin = outputPlugin;
+ 	} catch (PluginError& e) {
+ 		throw IPXPError(output_name + std::string(": ") + e.what());
+@@ -396,11 +402,13 @@ bool process_plugin_args(ipxp_conf_t& conf, IpfixprobeOptParser& parser)
+ 			if (inputPlugin == nullptr) {
+ 				throw IPXPError("invalid input plugin " + input_name);
+ 			}
+-			inputPlugin->set_telemetry_dirs(
+-				input_plugin_dir,
+-				pipeline_queue_dir,
+-				summary_dir,
+-				pipeline_dir);
++			if (telemetry_enabled) {
++				inputPlugin->set_telemetry_dirs(
++					input_plugin_dir,
++					pipeline_queue_dir,
++					summary_dir,
++					pipeline_dir);
++			}
+ 			conf.inputPlugins.emplace_back(inputPlugin);
+ 		} catch (PluginError& e) {
+ 			throw IPXPError(input_name + std::string(": ") + e.what());
+@@ -417,7 +425,9 @@ bool process_plugin_args(ipxp_conf_t& conf, IpfixprobeOptParser& parser)
+ 			if (storagePlugin == nullptr) {
+ 				throw IPXPError("invalid storage plugin " + storage_name);
+ 			}
+-			storagePlugin->set_telemetry_dir(pipeline_queue_dir);
++			if (telemetry_enabled) {
++				storagePlugin->set_telemetry_dir(pipeline_queue_dir);
++			}
+ 			conf.storagePlugins.emplace_back(storagePlugin);
+ 		} catch (PluginError& e) {
+ 			throw IPXPError(storage_name + std::string(": ") + e.what());
+-- 
+2.53.0
+
