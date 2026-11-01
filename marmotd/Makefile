@@ -5,8 +5,8 @@ PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/CESNET/marmot.git
-PKG_SOURCE_DATE:=2026-10-31
-PKG_SOURCE_VERSION:=02ea711b1a78f152f5f9a832b7b3d92c7b54435f
+PKG_SOURCE_DATE:=2026-11-01
+PKG_SOURCE_VERSION:=86b7d2aac5dd54f681dcfd3d6bf4fd5913ba4726
 PKG_MIRROR_HASH:=skip
 
 PKG_MAINTAINER:=Dávid Benko <benko@cesnet.cz>
@@ -127,6 +127,9 @@ define Package/marmot-mod-flows/install
 
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/libexec/marmot-flows-profile $(1)/usr/libexec/
+
+	$(INSTALL_DIR) $(1)/usr/share/marmot
+	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/share/marmot/dnssd-txt.conf $(1)/usr/share/marmot/
 endef
 
 # The LuCI sources are in the repository of the daemon, so that the versions match.
