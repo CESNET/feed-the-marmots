@@ -1,0 +1,36 @@
+From 04c203fdefb36ab61ba1a31d21ba238b7260ef32 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Sun, 1 Nov 2026 03:02:25 +0100
+Subject: [PATCH] dnssd: honour the TXT whitelist file
+
+The txt option sets m_txt_all even when a whitelist file is given, so
+the plugin exports every TXT record and the file is ignored.
+
+Sets m_txt_all only when the option has no argument, so "txt" exports
+all TXT records and "txt=FILE" exports only the whitelisted keys of the
+whitelisted services.
+
+Upstream-Status: Pending
+---
+ src/plugins/process/dnssd/src/dnssd.hpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/plugins/process/dnssd/src/dnssd.hpp b/src/plugins/process/dnssd/src/dnssd.hpp
+index 7d7d49f..9d787cf 100644
+--- a/src/plugins/process/dnssd/src/dnssd.hpp
++++ b/src/plugins/process/dnssd/src/dnssd.hpp
+@@ -54,9 +54,10 @@ public:
+ 			"Activates processing of all txt records. Allow to specify whitelist txt records file "
+ 			"(file line format: service.domain,txt_key1,txt_key2,...)",
+ 			[this](const char* arg) {
+-				m_txt_all = true;
+ 				if (arg != nullptr) {
+ 					m_config_file = arg;
++				} else {
++					m_txt_all = true;
+ 				}
+ 				return true;
+ 			},
+-- 
+2.53.0
+
