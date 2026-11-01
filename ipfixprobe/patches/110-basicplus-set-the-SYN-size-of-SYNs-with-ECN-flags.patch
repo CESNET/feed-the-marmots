@@ -1,0 +1,35 @@
+From 802cfd0afd5a6ca92974fe13ec3b2da7de385e07 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Sun, 1 Nov 2026 03:02:19 +0100
+Subject: [PATCH] basicplus: set the SYN size of SYNs with ECN flags
+
+The plugin exports the IP length of the first SYN as TCP_SYN_SIZE, but
+only when the TCP flags are exactly SYN. A SYN that negotiates ECN
+carries SYN, ECE and CWR (0xC2, RFC 3168), so it gets no SYN size.
+
+Sets the size for a SYN without ACK, RST and FIN, and ignores the other
+flags. A SYN+ACK is not a client SYN, and SYN with RST or FIN is not a
+valid segment.
+
+Upstream-Status: Pending
+---
+ src/plugins/process/basicplus/src/basicplus.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/plugins/process/basicplus/src/basicplus.cpp b/src/plugins/process/basicplus/src/basicplus.cpp
+index 667c718..40b8fb5 100644
+--- a/src/plugins/process/basicplus/src/basicplus.cpp
++++ b/src/plugins/process/basicplus/src/basicplus.cpp
+@@ -67,7 +67,8 @@ int BASICPLUSPlugin::post_create(Flow& rec, const Packet& pkt)
+ 	p->tcp_mss[0] = pkt.tcp_mss;
+ 	p->tcp_opt[0] = pkt.tcp_options;
+ 	p->tcp_win[0] = pkt.tcp_window;
+-	if (pkt.tcp_flags == 0x02) { // check syn packet
++	// SYN without ACK, RST and FIN, other flags (ECE and CWR of an ECN setup SYN) are ignored
++	if ((pkt.tcp_flags & 0x17) == 0x02) {
+ 		p->tcp_syn_size = pkt.ip_len;
+ 	}
+ 
+-- 
+2.53.0
+
