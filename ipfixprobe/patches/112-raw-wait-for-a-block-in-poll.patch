@@ -1,0 +1,42 @@
+From 97a0955a7f723188bb503a1ca6469f4bf8f329a9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Sun, 1 Nov 2026 18:00:21 +0100
+Subject: [PATCH] raw: wait for a block in poll
+
+get_block() polls the socket with a zero timeout, so on an idle
+interface the input worker spins and wakes up about 18,000 times per
+second, costing several percent of CPU on small routers.
+
+Waits up to 1 ms for a block instead. The worker still calls
+export_expired() about 1,000 times per second while idle, so expired
+flows of small caches are still found within a second.
+
+Upstream-Status: Pending
+---
+ src/plugins/input/raw/src/raw.cpp | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/src/plugins/input/raw/src/raw.cpp b/src/plugins/input/raw/src/raw.cpp
+index ab9304a..978fc3a 100644
+--- a/src/plugins/input/raw/src/raw.cpp
++++ b/src/plugins/input/raw/src/raw.cpp
+@@ -258,11 +258,13 @@ void RawReader::open_ifc(const std::string& ifc)
+ bool RawReader::get_block()
+ {
+ 	if ((m_pbd->hdr.bh1.block_status & TP_STATUS_USER) == 0) {
+-		// No data available at the moment
+-		if (poll(&m_pfd, 1, 0) == -1) {
++		// No data available at the moment, wait for it shortly
++		if (poll(&m_pfd, 1, 1) == -1 && errno != EINTR) {
+ 			throw PluginError(std::string("poll: ") + strerror(errno));
+ 		}
+-		return false;
++		if ((m_pbd->hdr.bh1.block_status & TP_STATUS_USER) == 0) {
++			return false;
++		}
+ 	}
+ 	return true;
+ }
+-- 
+2.53.0
+
