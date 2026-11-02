@@ -14,7 +14,7 @@ PKG_MAINTAINER:=Dávid Benko <benko@cesnet.cz>
 # uclient.h includes the header of ustream-ssl, which the daemon loads at run time.
 PKG_BUILD_DEPENDS:=ustream-ssl
 PKG_BUILD_PARALLEL:=1
-PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_marmot-mod-flows
+PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_marmot-mod-flows CONFIG_PACKAGE_marmot-mod-snmp
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
@@ -84,6 +84,38 @@ define Package/marmot-mod-flows/postrm
 exit 0
 endef
 
+define Package/marmot-mod-snmp
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=Marmot
+  URL:=https://github.com/CESNET/marmot
+  TITLE:=Managed switches for Marmot
+  DEPENDS:=+marmotd
+endef
+
+define Package/marmot-mod-snmp/description
+  Plugin of marmotd that polls managed switches with SNMPv2c for their
+  ports, traffic, LLDP neighbours and the ports of the known devices.
+endef
+
+# marmotd loads the plugin at start, so a running marmotd is restarted when the plugin is
+# installed or removed (one that is stopped or disabled stays so).
+define Package/marmot-mod-snmp/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	/etc/init.d/marmot running && /etc/init.d/marmot restart
+}
+exit 0
+endef
+
+define Package/marmot-mod-snmp/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	/etc/init.d/marmot running && /etc/init.d/marmot restart
+}
+exit 0
+endef
+
 define Package/luci-app-marmot
   SECTION:=luci
   CATEGORY:=LuCI
@@ -101,7 +133,7 @@ endef
 CMAKE_OPTIONS += \
 	-DMARMOT_BUILD_TESTS=OFF \
 	-DMARMOT_MOD_FLOWS=$(if $(CONFIG_PACKAGE_marmot-mod-flows),ON,OFF) \
-	-DMARMOT_MOD_SNMP=OFF \
+	-DMARMOT_MOD_SNMP=$(if $(CONFIG_PACKAGE_marmot-mod-snmp),ON,OFF) \
 	-DMARMOT_MOD_EMAIL=OFF
 
 define Package/marmotd/install
@@ -132,6 +164,11 @@ define Package/marmot-mod-flows/install
 	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/share/marmot/dnssd-txt.conf $(1)/usr/share/marmot/
 endef
 
+define Package/marmot-mod-snmp/install
+	$(INSTALL_DIR) $(1)/usr/lib/marmot/modules
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/marmot/modules/snmp.so $(1)/usr/lib/marmot/modules/
+endef
+
 # The LuCI sources are in the repository of the daemon, so that the versions match.
 define Package/luci-app-marmot/install
 	$(INSTALL_DIR) $(1)/www
@@ -154,4 +191,5 @@ endef
 
 $(eval $(call BuildPackage,marmotd))
 $(eval $(call BuildPackage,marmot-mod-flows))
+$(eval $(call BuildPackage,marmot-mod-snmp))
 $(eval $(call BuildPackage,luci-app-marmot))
