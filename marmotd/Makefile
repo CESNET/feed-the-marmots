@@ -14,7 +14,8 @@ PKG_MAINTAINER:=Dávid Benko <benko@cesnet.cz>
 # uclient.h includes the header of ustream-ssl, which the daemon loads at run time.
 PKG_BUILD_DEPENDS:=ustream-ssl
 PKG_BUILD_PARALLEL:=1
-PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_marmot-mod-flows CONFIG_PACKAGE_marmot-mod-snmp
+PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_marmot-mod-flows CONFIG_PACKAGE_marmot-mod-snmp \
+	CONFIG_PACKAGE_marmot-mod-email
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
@@ -116,6 +117,38 @@ define Package/marmot-mod-snmp/postrm
 exit 0
 endef
 
+define Package/marmot-mod-email
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=Marmot
+  URL:=https://github.com/CESNET/marmot
+  TITLE:=E-mail notifications for Marmot
+  DEPENDS:=+marmotd
+endef
+
+define Package/marmot-mod-email/description
+  Plugin of marmotd that sends the alerts by e-mail through an SMTP
+  server, over implicit TLS or STARTTLS.
+endef
+
+# marmotd loads the plugin at start, so a running marmotd is restarted when the plugin is
+# installed or removed (one that is stopped or disabled stays so).
+define Package/marmot-mod-email/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	/etc/init.d/marmot running && /etc/init.d/marmot restart
+}
+exit 0
+endef
+
+define Package/marmot-mod-email/postrm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	/etc/init.d/marmot running && /etc/init.d/marmot restart
+}
+exit 0
+endef
+
 define Package/luci-app-marmot
   SECTION:=luci
   CATEGORY:=LuCI
@@ -134,7 +167,7 @@ CMAKE_OPTIONS += \
 	-DMARMOT_BUILD_TESTS=OFF \
 	-DMARMOT_MOD_FLOWS=$(if $(CONFIG_PACKAGE_marmot-mod-flows),ON,OFF) \
 	-DMARMOT_MOD_SNMP=$(if $(CONFIG_PACKAGE_marmot-mod-snmp),ON,OFF) \
-	-DMARMOT_MOD_EMAIL=OFF
+	-DMARMOT_MOD_EMAIL=$(if $(CONFIG_PACKAGE_marmot-mod-email),ON,OFF)
 
 define Package/marmotd/install
 	$(INSTALL_DIR) $(1)/usr/sbin
@@ -169,6 +202,14 @@ define Package/marmot-mod-snmp/install
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/marmot/modules/snmp.so $(1)/usr/lib/marmot/modules/
 endef
 
+define Package/marmot-mod-email/install
+	$(INSTALL_DIR) $(1)/usr/lib/marmot/modules
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/lib/marmot/modules/email.so $(1)/usr/lib/marmot/modules/
+
+	$(INSTALL_DIR) $(1)/usr/libexec
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/libexec/marmot-smtp $(1)/usr/libexec/
+endef
+
 # The LuCI sources are in the repository of the daemon, so that the versions match.
 define Package/luci-app-marmot/install
 	$(INSTALL_DIR) $(1)/www
@@ -192,4 +233,5 @@ endef
 $(eval $(call BuildPackage,marmotd))
 $(eval $(call BuildPackage,marmot-mod-flows))
 $(eval $(call BuildPackage,marmot-mod-snmp))
+$(eval $(call BuildPackage,marmot-mod-email))
 $(eval $(call BuildPackage,luci-app-marmot))
