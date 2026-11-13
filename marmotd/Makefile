@@ -10,6 +10,8 @@ PKG_SOURCE_VERSION:=86b7d2aac5dd54f681dcfd3d6bf4fd5913ba4726
 PKG_MIRROR_HASH:=skip
 
 PKG_MAINTAINER:=Dávid Benko <benko@cesnet.cz>
+PKG_LICENSE:=BSD-3-Clause
+PKG_LICENSE_FILES:=LICENSE
 
 # uclient.h includes the header of ustream-ssl, which the daemon loads at run time.
 PKG_BUILD_DEPENDS:=ustream-ssl

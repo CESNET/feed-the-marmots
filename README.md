@@ -52,3 +52,10 @@ source .venv/bin/activate
 pip install -r requirements.dev.txt
 pre-commit install
 ```
+
+## License
+
+The packaging scripts, configuration and documentation of the feed are distributed under the
+BSD 3-Clause License, see [LICENSE](LICENSE), unless stated otherwise. The packaged software
+and the patches for it keep the licenses of their projects, which the `PKG_LICENSE` of each
+package names.
