@@ -58,6 +58,9 @@ define Package/marmot-mod-flows
   URL:=https://github.com/CESNET/marmot
   TITLE:=Flow analysis for Marmot
   DEPENDS:=+marmotd +libtrap +libunirec +libatomic +ipfixprobe +ipfixprobe-output-unirec
+  # C++ objects cross the plugin boundary, so a plugin works only with the marmotd of its build.
+  # LuCI is pinned the same way, as it reads the API of that marmotd.
+  EXTRA_DEPENDS:=marmotd (=$(PKG_VERSION)-r$(PKG_RELEASE))
 endef
 
 define Package/marmot-mod-flows/description
@@ -94,6 +97,7 @@ define Package/marmot-mod-snmp
   URL:=https://github.com/CESNET/marmot
   TITLE:=Managed switches for Marmot
   DEPENDS:=+marmotd
+  EXTRA_DEPENDS:=marmotd (=$(PKG_VERSION)-r$(PKG_RELEASE))
 endef
 
 define Package/marmot-mod-snmp/description
@@ -126,6 +130,7 @@ define Package/marmot-mod-email
   URL:=https://github.com/CESNET/marmot
   TITLE:=E-mail notifications for Marmot
   DEPENDS:=+marmotd
+  EXTRA_DEPENDS:=marmotd (=$(PKG_VERSION)-r$(PKG_RELEASE))
 endef
 
 define Package/marmot-mod-email/description
@@ -158,6 +163,7 @@ define Package/luci-app-marmot
   URL:=https://github.com/CESNET/marmot
   TITLE:=LuCI app for Marmot
   DEPENDS:=+marmotd +luci-base
+  EXTRA_DEPENDS:=marmotd (=$(PKG_VERSION)-r$(PKG_RELEASE))
   PKGARCH:=all
 endef
 
