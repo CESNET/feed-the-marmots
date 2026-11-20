@@ -11,24 +11,36 @@ env:
   # CI_BUILD_OPENWRT_TARGETS is a JSON list of <target>/<subtarget>.
   OPENWRT_VERSION: ${{ vars.CI_BUILD_OPENWRT_VERSION || '25.12.5' }}
   FEED_NAME: marmots
+  DEBIAN_FRONTEND: noninteractive
 
 jobs:
   build:
     name: build (${{ matrix.target }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marmot-runner]
+    container: ubuntu:26.04
     strategy:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(vars.CI_BUILD_OPENWRT_TARGETS || '["mediatek/filogic", "ramips/mt7621", "x86/64", "ipq40xx/generic", "ath79/generic"]') }}
+    env:
+      # The SDK is built as root in the container.
+      FORCE: 1
+      FORCE_UNSAFE_CONFIGURE: 1
     steps:
-      - uses: actions/checkout@v7
-        with:
-          path: feed
+      # The workspace of a self-hosted runner keeps the files of the previous run.
+      - name: Clean the workspace
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete
 
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential file gawk gettext libncurses-dev python3 rsync swig unzip wget zstd
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git ca-certificates curl openssh-client file gawk gettext \
+            libncurses-dev perl python3 python3-setuptools rsync swig unzip wget zstd
+
+      - uses: actions/checkout@v7
+        with:
+          path: feed
 
       - name: Resolve SDK
         id: sdk
