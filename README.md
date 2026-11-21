@@ -59,3 +59,7 @@ The packaging scripts, configuration and documentation of the feed are distribut
 BSD 3-Clause License, see [LICENSE](LICENSE), unless stated otherwise. The packaged software
 and the patches for it keep the licenses of their projects, which the `PKG_LICENSE` of each
 package names.
+
+`luci-app-marmot` includes [uPlot](https://github.com/leeoniya/uPlot) for its charts, which
+is distributed under the MIT License. Its license is installed with it, in
+`/www/luci-static/resources/marmot/uplot/LICENSE`.
