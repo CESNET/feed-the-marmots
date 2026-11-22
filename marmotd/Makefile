@@ -45,9 +45,15 @@ endef
 
 # The default postinst only starts a service, which does nothing for one that runs. An upgrade
 # has to restart marmotd, or it goes on with the binary that was replaced.
+# marmotd trusts the wall time once ntpd reports a sync to its hotplug hook. An ntpd that synced
+# before the install reports it again only every 11 minutes, a restart of it does so at once.
 define Package/marmotd/postinst
 #!/bin/sh
-[ -n "$${IPKG_INSTROOT}" ] || [ "$${PKG_UPGRADE}" != 1 ] || /etc/init.d/marmot restart
+[ -n "$${IPKG_INSTROOT}" ] || {
+	[ "$${PKG_UPGRADE}" != 1 ] || /etc/init.d/marmot restart
+	[ -e /var/run/marmot/time-synced ] || ! /etc/init.d/sysntpd running ||
+		/etc/init.d/sysntpd restart
+}
 exit 0
 endef
 
