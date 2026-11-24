@@ -39,8 +39,8 @@ validate_section_ipfixprobe()
         'dir:uinteger:0' \
         'active_timeout:uinteger:300' \
         'inactive_timeout:uinteger:30' \
-        'raw_blocks:uinteger:2' \
-        'raw_packetsinblock:uinteger:10' \
+        'raw_blocks:uinteger:16' \
+        'raw_packetsinblock:uinteger:16' \
         'cache_size:uinteger:10' \
         'cache_line:uinteger:2' \
         'respawn:bool:1' \

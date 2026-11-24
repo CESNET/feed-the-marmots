@@ -118,12 +118,12 @@ return view.extend({
 		o = s.taboption('advanced', form.Value, 'raw_blocks', _('Number of blocks'),
 			_('Number of allocated blocks for capturing from NIC.'));
 		o.datatype = 'uinteger';
-		o.default = '2';
+		o.default = '16';
 
 		o = s.taboption('advanced', form.Value, 'raw_packetsinblock', _('Packets in block'),
 			_('Number of packets in a block read from NIC.'));
 		o.datatype = 'uinteger';
-		o.default = '10';
+		o.default = '16';
 
 		o = s.taboption('advanced', form.Value, 'cache_size', _('Size of flow cache'),
 			_('Number of entries given by an exponent 2**N.'));
