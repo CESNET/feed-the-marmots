@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Tue, 24 Nov 2026 22:10:00 +0100
+Subject: [PATCH] raw: keep the last packet of a block
+
+read_packets() first processes a packet that is left from the previous
+call. When that was the last one of its block and the next block is not
+ready, it returned 0. The caller takes that for a timeout and discards
+the packet, which is neither stored in the flow cache nor counted.
+
+A call reads one packet (RAW_PACKET_BLOCK_SIZE), so every block with
+two or more packets lost its last packet unless the next block was
+already full. On a quiet link a block is closed every 60 ms, so N
+packets that arrive together were captured as N - 1.
+
+Returns the number of the packets that were read.
+
+Upstream-Status: Pending
+---
+ src/plugins/input/raw/src/raw.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/plugins/input/raw/src/raw.cpp b/src/plugins/input/raw/src/raw.cpp
+index 978fc3a..710263d 100644
+--- a/src/plugins/input/raw/src/raw.cpp
++++ b/src/plugins/input/raw/src/raw.cpp
+@@ -290,7 +290,7 @@ int RawReader::read_packets(PacketBlock& packets)
+ 		}
+ 	}
+ 	if (!get_block()) {
+-		return 0;
++		return read_cnt;
+ 	}
+ 
+ 	read_cnt += process_packets(m_pbd, packets);
+-- 
+2.53.0
+
