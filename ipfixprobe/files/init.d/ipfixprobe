@@ -95,7 +95,7 @@ ipfixprobe_profile()
 
    procd_open_instance "$PROFILE"
 
-   procd_set_param command "$PROG"
+   procd_set_param command "$PROG" -u "$PROFILE"
 
    config_list_foreach "$PROFILE"  interfaces  handle_interface     "${raw_blocks}" "${raw_packetsinblock}"
    config_list_foreach "$PROFILE"  plugins     handle_plugins       ""

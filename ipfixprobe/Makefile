@@ -52,7 +52,7 @@ endef
 
 define Package/ipfixprobe
   $(call Package/ipfixprobe/Default)
-  DEPENDS:=+libstdcpp +libatomic +libunwind +liblz4 +libfuse3 +PACKAGE_ipfixprobe-output-unirec:libunirec
+  DEPENDS:=+libstdcpp +libatomic +libunwind +liblz4 +libfuse3 +libubus +libubox +PACKAGE_ipfixprobe-output-unirec:libunirec
   TITLE:=IPFIX flow exporter
 endef
 
@@ -117,6 +117,7 @@ CMAKE_OPTIONS += \
 	-DENABLE_TESTS=OFF \
 	-DENABLE_INPUT_PCAP=ON \
 	-DENABLE_PROCESS_QUIC=ON \
+	-DENABLE_UBUS=ON \
 	-DENABLE_NEMEA=$(NEMEA) \
 	-DENABLE_OUTPUT_UNIREC=$(NEMEA) \
 	-DUR_PROCESSOR=$(STAGING_DIR)/host/bin/ur_processor.sh \

@@ -1,0 +1,378 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 25 Nov 2026 21:00:00 +0100
+Subject: [PATCH] ipfixprobe: serve the statistics over ubus
+
+OpenWrt services publish their state over ubus, but the statistics of
+ipfixprobe are only available as C structs on its stats socket.
+
+Adds a CMake option `ENABLE_UBUS` (default OFF) that links libubus and
+libubox, and an option `-u NAME` / `--ubus=NAME`. It registers the
+object `ipfixprobe.NAME` with the method `stats`, which replies with
+`{"packets_read": N, "dropped": N}`, summed over the inputs.
+
+The object is served from main_loop() without uloop and without a
+thread: the ubus socket is polled next to the stats socket. The
+connection is made after the workers started. When ubusd is missing or
+lost, it logs one warning and retries every 10 seconds. The statistics
+are optional, so it never fails. The stats socket works as before.
+
+libubus waits without a deadline for the replies of ubusd while it
+connects and registers the object. A ubusd that never answers stalls
+the main thread, but not the capture and export workers.
+
+Upstream-Status: Inappropriate [OpenWrt specific]
+---
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -18,6 +18,7 @@ option(ENABLE_INPUT_NFB             "Ena
+ option(ENABLE_OUTPUT_UNIREC         "Enable build of output UNIREC plugin"                    OFF)
+ option(ENABLE_PROCESS_EXPERIMENTAL  "Enable build of experimental process plugins"            OFF)
+ option(ENABLE_PROCESS_QUIC          "Enable build of QUIC process plugin (requires OpenSSL)"  ON)
++option(ENABLE_UBUS                  "Serve the statistics over ubus (requires libubus and libubox)" OFF)
+ option(ENABLE_MILLISECONDS_TIMESTAMP "Compile ipfixprobe with miliseconds timestamp precesion" OFF)
+ option(ENABLE_NEMEA                 "Enable build of NEMEA plugins"                           OFF)
+ 
+--- a/cmake/dependencies.cmake
++++ b/cmake/dependencies.cmake
+@@ -9,6 +9,11 @@ if (ENABLE_PROCESS_QUIC)
+ 	find_package(OpenSSL REQUIRED)
+ endif()
+ 
++if (ENABLE_UBUS)
++	find_library(UBUS_LIBRARY ubus REQUIRED)
++	find_library(UBOX_LIBRARY ubox REQUIRED)
++endif()
++
+ if (ENABLE_INPUT_PCAP)
+ 	pkg_check_modules(PCAP REQUIRED libpcap)
+ endif()
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -24,6 +24,12 @@ target_include_directories(ipfixprobe-co
+ 
+ target_compile_options(ipfixprobe-core PRIVATE -fPIC)
+ 
++if(ENABLE_UBUS)
++	target_sources(ipfixprobe-core PRIVATE ubus.cpp ubus.hpp)
++	target_compile_definitions(ipfixprobe-core PUBLIC WITH_UBUS)
++	target_link_libraries(ipfixprobe-core ${UBUS_LIBRARY} ${UBOX_LIBRARY})
++endif()
++
+ set(CORE_LIB -Wl,--whole-archive ipfixprobe-core -Wl,--no-whole-archive)
+ 
+ target_link_libraries(ipfixprobe-core
+--- a/src/core/ipfixprobe.cpp
++++ b/src/core/ipfixprobe.cpp
+@@ -31,6 +31,7 @@
+ #include "buildConfig.hpp"
+ #include "stacktrace.hpp"
+ #include "stats.hpp"
++#include "ubus.hpp"
+ 
+ #include <fstream>
+ #include <future>
+@@ -641,8 +642,12 @@ void main_loop(ipxp_conf_t& conf)
+ 		error("Unable to create stats socket " + sock_path);
+ 	}
+ 
++	// Connects here, so after the workers started.
++	auto ubus = std::make_unique<UbusStats>(conf);
++
+ 	while (!stop && futs.size()) {
+ 		serve_stat_clients(conf, pfds);
++		ubus->poll();
+ 
+ 		for (auto it = futs.begin(); it != futs.end(); it++) {
+ 			std::future_status status = (*it)->wait_for(std::chrono::seconds(0));
+@@ -667,6 +672,9 @@ void main_loop(ipxp_conf_t& conf)
+ 		usleep(1000);
+ 	}
+ 
++	// Closes the object before the shutdown, so that a call fails at once.
++	ubus.reset();
++
+ 	if (pfds[0].fd != -1) {
+ 		close(pfds[0].fd);
+ 	}
+@@ -756,6 +764,7 @@ int run(int argc, char* argv[])
+ 	conf.fps = parser.m_fps;
+ 	conf.pkt_bufsize = parser.m_pkt_bufsize;
+ 	conf.max_pkts = parser.m_max_pkts;
++	conf.ubus_name = parser.m_ubus;
+ 
+ 	set_thread_details(pthread_self(), "", parser.m_cpu_mask);
+ 
+--- a/src/core/ipfixprobe.hpp
++++ b/src/core/ipfixprobe.hpp
+@@ -82,6 +82,7 @@ public:
+ 	std::vector<std::string> m_process;
+ 	std::string m_pid;
+ 	std::string m_appfs_mount_point;
++	std::string m_ubus;
+ 	bool m_daemon;
+ 	uint32_t m_iqueue;
+ 	uint32_t m_oqueue;
+@@ -98,6 +99,7 @@ public:
+ 		: OptionsParser("ipfixprobe", "flow exporter supporting various custom IPFIX elements")
+ 		, m_pid("")
+ 		, m_appfs_mount_point("")
++		, m_ubus("")
+ 		, m_daemon(false)
+ 		, m_iqueue(DEFAULT_IQUEUE_SIZE)
+ 		, m_oqueue(DEFAULT_OQUEUE_SIZE)
+@@ -161,6 +163,18 @@ public:
+ 				return true;
+ 			},
+ 			OptionFlags::RequiredArgument);
++#ifdef WITH_UBUS
++		register_option(
++			"-u",
++			"--ubus",
++			"NAME",
++			"Serve the statistics as the ubus object ipfixprobe.NAME (default: disabled)",
++			[this](const char* arg) {
++				m_ubus = arg;
++				return m_ubus != "";
++			},
++			OptionFlags::RequiredArgument);
++#endif
+ 		register_option(
+ 			"-q",
+ 			"--iqueue",
+@@ -310,6 +324,7 @@ struct ipxp_conf_t {
+ 	uint32_t worker_cnt;
+ 	uint32_t fps;
+ 	uint32_t max_pkts;
++	std::string ubus_name;
+ 
+ 	std::vector<std::shared_ptr<InputPlugin>> inputPlugins;
+ 	std::vector<std::shared_ptr<StoragePlugin>> storagePlugins;
+--- /dev/null
++++ b/src/core/ubus.cpp
+@@ -0,0 +1,153 @@
++/**
++ * \file ubus.cpp
++ * \brief Statistics of the inputs served over ubus
++ */
++
++#include "ubus.hpp"
++
++#include "ipfixprobe.hpp"
++
++#include <iostream>
++
++#include <libubox/blobmsg.h>
++#include <poll.h>
++#include <time.h>
++
++namespace ipxp {
++
++static const time_t RETRY_INTERVAL = 10;
++
++// libubus calls the handlers without a user pointer, and there is one object per process.
++static UbusStats* instance = nullptr;
++
++static time_t now()
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return ts.tv_sec;
++}
++
++UbusStats::UbusStats(const ipxp_conf_t& conf)
++	: m_conf(conf)
++	, m_path("ipfixprobe." + conf.ubus_name)
++	, m_ctx(nullptr)
++	, m_object({})
++	, m_type({})
++	, m_methods {UBUS_METHOD_NOARG("stats", stats)}
++	, m_next_try(0)
++	, m_warned(false)
++{
++	// An empty name disables the object.
++	if (conf.ubus_name.empty()) {
++		m_path.clear();
++		return;
++	}
++	instance = this;
++	m_type.name = m_path.c_str();
++	m_type.methods = m_methods;
++	m_type.n_methods = 1;
++	m_object.name = m_path.c_str();
++	m_object.type = &m_type;
++	m_object.methods = m_methods;
++	m_object.n_methods = 1;
++}
++
++UbusStats::~UbusStats()
++{
++	disconnect();
++}
++
++void UbusStats::fail(const char* msg)
++{
++	if (!m_warned) {
++		std::cerr << "Warning: ubus object " << m_path << ": " << msg << ", retrying every "
++				  << RETRY_INTERVAL << " s" << std::endl;
++		m_warned = true;
++	}
++	m_next_try = now() + RETRY_INTERVAL;
++}
++
++void UbusStats::disconnect()
++{
++	if (m_ctx) {
++		ubus_free(m_ctx);
++		m_ctx = nullptr;
++	}
++}
++
++bool UbusStats::connect()
++{
++	// ubus_connect() calls uloop_init(), which would install a SIGCHLD handler without
++	// SA_RESTART for the whole process.
++	uloop_handle_sigchld = false;
++	m_ctx = ubus_connect(nullptr);
++	if (!m_ctx) {
++		fail("unable to connect to ubusd");
++		return false;
++	}
++	// A new ubusd does not know the ids that an earlier one assigned.
++	m_type.id = 0;
++	m_object.id = 0;
++	if (ubus_add_object(m_ctx, &m_object) != 0) {
++		disconnect();
++		fail("unable to register the object");
++		return false;
++	}
++	m_warned = false;
++	return true;
++}
++
++void UbusStats::poll()
++{
++	if (m_path.empty()) {
++		return;
++	}
++	if (!m_ctx) {
++		if (now() >= m_next_try) {
++			connect();
++		}
++		return;
++	}
++
++	struct pollfd pfd = {.fd = m_ctx->sock.fd, .events = POLLIN, .revents = 0};
++	if (::poll(&pfd, 1, 0) <= 0) {
++		return;
++	}
++	ubus_handle_event(m_ctx);
++	// libubus sets eof before it calls connection_lost()
++	if (m_ctx->sock.eof) {
++		disconnect();
++		fail("connection to ubusd lost");
++	}
++}
++
++int UbusStats::stats(
++	ubus_context* ctx,
++	ubus_object* obj,
++	ubus_request_data* req,
++	const char* method,
++	blob_attr* msg)
++{
++	(void) obj;
++	(void) method;
++	(void) msg;
++	UbusStats* self = instance;
++	uint64_t packets = 0;
++	uint64_t dropped = 0;
++	struct blob_buf buf = {};
++
++	for (auto& it : self->m_conf.input_stats) {
++		InputStats stats = it->load();
++		packets += stats.packets;
++		dropped += stats.dropped;
++	}
++
++	blob_buf_init(&buf, 0);
++	blobmsg_add_u64(&buf, "packets_read", packets);
++	blobmsg_add_u64(&buf, "dropped", dropped);
++	ubus_send_reply(ctx, req, buf.head);
++	blob_buf_free(&buf);
++	return 0;
++}
++
++} // namespace ipxp
+--- /dev/null
++++ b/src/core/ubus.hpp
+@@ -0,0 +1,69 @@
++/**
++ * \file ubus.hpp
++ * \brief Statistics of the inputs served over ubus
++ */
++
++#ifndef IPXP_UBUS_HPP
++#define IPXP_UBUS_HPP
++
++#include <string>
++
++#ifdef WITH_UBUS
++#include <libubus.h>
++#endif
++
++namespace ipxp {
++
++struct ipxp_conf_t;
++
++#ifdef WITH_UBUS
++
++/**
++ * \brief Object ipfixprobe.NAME with the method stats (disabled by an empty NAME).
++ *
++ * It is served from poll() without uloop and without a thread. The connection to ubusd is
++ * made and repeated every 10 seconds from there, a missing ubusd is only a warning.
++ */
++class UbusStats {
++public:
++	explicit UbusStats(const ipxp_conf_t& conf);
++	~UbusStats();
++	UbusStats(const UbusStats&) = delete;
++	UbusStats& operator=(const UbusStats&) = delete;
++
++	/** \brief Connect when it is time to, and serve the requests that arrived. */
++	void poll();
++
++private:
++	const ipxp_conf_t& m_conf;
++	std::string m_path;
++	ubus_context* m_ctx;
++	ubus_object m_object;
++	ubus_object_type m_type;
++	ubus_method m_methods[1];
++	time_t m_next_try;
++	bool m_warned;
++
++	bool connect();
++	void fail(const char* msg);
++	void disconnect();
++	static int stats(
++		ubus_context* ctx,
++		ubus_object* obj,
++		ubus_request_data* req,
++		const char* method,
++		blob_attr* msg);
++};
++
++#else
++
++class UbusStats {
++public:
++	explicit UbusStats(const ipxp_conf_t&) {}
++	void poll() {}
++};
++
++#endif
++
++} // namespace ipxp
++#endif /* IPXP_UBUS_HPP */
