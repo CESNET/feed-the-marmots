@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
+Date: Wed, 25 Nov 2026 20:30:00 +0100
+Subject: [PATCH] raw: count the packets that the kernel drops
+
+The kernel drops the packets that arrive while the capture ring is
+full, but RawReader never reads that count, so `m_dropped` is always 0
+and the exit table of ipfixprobe shows no drops for the raw input.
+
+Reads `PACKET_STATISTICS` at most once a second in get() and adds
+`tp_drops` to `m_dropped` (the read resets the kernel counters).
+close() takes one last sample while the socket is still open, and
+finish() copies `m_dropped` of the input into its statistics after
+close(), so that the exit table includes it.
+
+The input worker stored its counters only after a parsed block, so the
+drops of a burst were published only with the next packet. Also stores
+them after a timeout or a block without parsable packets, when they
+changed.
+
+Upstream-Status: Pending
+---
+--- a/src/core/ipfixprobe.cpp
++++ b/src/core/ipfixprobe.cpp
+@@ -482,9 +482,15 @@ void finish(ipxp_conf_t& conf)
+ 
+ 	// Terminate all inputs
+ 	terminate_input = 1;
++	size_t input_idx = 0;
+ 	for (auto& it : conf.pipelines) {
+ 		it.input.thread->join();
+ 		it.input.inputPlugin->close();
++		// close() may add a last sample of the drops of the input
++		InputStats stats = conf.input_stats[input_idx]->load();
++		stats.dropped = it.input.inputPlugin->m_dropped;
++		conf.input_stats[input_idx]->store(stats);
++		input_idx++;
+ 	}
+ 
+ 	// Terminate all storages
+--- a/src/core/workers.cpp
++++ b/src/core/workers.cpp
+@@ -57,6 +57,17 @@ void input_storage_worker(
+ 
+ 	PacketBlock block(queue_size);
+ 
++	// Publish the counters of the input when they changed without a parsed block.
++	auto publish_changes = [&]() {
++		if (stats.packets != inputPlugin->m_seen || stats.parsed != inputPlugin->m_parsed
++			|| stats.dropped != inputPlugin->m_dropped) {
++			stats.packets = inputPlugin->m_seen;
++			stats.parsed = inputPlugin->m_parsed;
++			stats.dropped = inputPlugin->m_dropped;
++			out_stats->store(stats);
++		}
++	};
++
+ #ifdef __linux__
+ 	const clockid_t clk_id = CLOCK_MONOTONIC_COARSE;
+ #else
+@@ -92,6 +103,7 @@ void input_storage_worker(
+ 				diff.tv_sec--;
+ 			}
+ 			storagePlugin->export_expired(ts.tv_sec + diff.tv_sec);
++			publish_changes();
+ 			usleep(1);
+ 			continue;
+ 		} else if (ret == InputPlugin::Result::PARSED) {
+@@ -120,6 +132,8 @@ void input_storage_worker(
+ 			stats.qtime += time;
+ 
+ 			out_stats->store(stats);
++		} else if (ret == InputPlugin::Result::NOT_PARSED) {
++			publish_changes();
+ 		} else if (ret == InputPlugin::Result::ERROR) {
+ 			res.error = true;
+ 			res.msg = "error occured during reading";
+--- a/src/plugins/input/raw/src/raw.cpp
++++ b/src/plugins/input/raw/src/raw.cpp
+@@ -68,6 +68,7 @@ RawReader::RawReader(const std::string&
+ 	, m_last_ppd(nullptr)
+ 	, m_pbd(nullptr)
+ 	, m_pkts_left(0)
++	, m_stats_sec(0)
+ {
+ 	init(params.c_str());
+ }
+@@ -114,6 +115,9 @@ void RawReader::init(const char* params)
+ 
+ void RawReader::close()
+ {
++	if (m_sock >= 0) {
++		read_drops();
++	}
+ 	if (m_buffer != nullptr) {
+ 		munmap(m_buffer, m_buffer_size);
+ 		m_buffer = nullptr;
+@@ -359,9 +363,27 @@ void RawReader::print_available_ifcs()
+ 	throw PluginExit();
+ }
+ 
++// The kernel resets its counters with every read, so the sum is kept in m_dropped.
++void RawReader::read_drops()
++{
++	struct tpacket_stats_v3 stats;
++	socklen_t len = sizeof(stats);
++
++	if (getsockopt(m_sock, SOL_PACKET, PACKET_STATISTICS, &stats, &len) == 0) {
++		m_dropped += stats.tp_drops;
++	}
++}
++
+ InputPlugin::Result RawReader::get(PacketBlock& packets)
+ {
+ 	int ret;
++	struct timespec now;
++
++	clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
++	if (now.tv_sec != m_stats_sec) {
++		m_stats_sec = now.tv_sec;
++		read_drops();
++	}
+ 
+ 	packets.cnt = 0;
+ 	ret = read_packets(packets);
+--- a/src/plugins/input/raw/src/raw.hpp
++++ b/src/plugins/input/raw/src/raw.hpp
+@@ -13,6 +13,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <ctime>
+ #include <exception>
+ #include <string>
+ 
+@@ -141,6 +142,7 @@ private:
+ 	struct tpacket3_hdr* m_last_ppd;
+ 	struct tpacket_block_desc* m_pbd;
+ 	uint32_t m_pkts_left;
++	time_t m_stats_sec;
+ 
+ 	void open_ifc(const std::string& ifc);
+ 	bool get_block();
+@@ -148,6 +150,7 @@ private:
+ 	int read_packets(PacketBlock& packets);
+ 	int process_packets(struct tpacket_block_desc* pbd, PacketBlock& packets);
+ 	void print_available_ifcs();
++	void read_drops();
+ };
+ 
+ } // namespace ipxp
