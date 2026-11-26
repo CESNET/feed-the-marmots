@@ -1,6 +1,6 @@
-From c93754a208ee18eb8613780519a6fd559b248ff3 Mon Sep 17 00:00:00 2001
+From 93750a41d307121989a677c24569d09c52d3810d Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?D=C3=A1vid=20Benko?= <benko@cesnet.cz>
-Date: Thu, 26 Nov 2026 14:36:47 +0100
+Date: Thu, 26 Nov 2026 18:42:33 +0100
 Subject: [PATCH] libtrap: use the current timeout of an output interface
 
 The TCP/UNIX and TLS senders keep a private copy of the timeout of
@@ -15,7 +15,10 @@ finish_container() and when a client connects, and removes the copy.
 A client keeps the send mode chosen when it connected. The senders
 count the clients in the blocking mode, and finish_container() waits
 for them also after the timeout was changed to a non-waiting one,
-because their threads send the containers without a reference.
+because their threads send the containers without a reference. Then
+it waits only for them, not for the slowest of all clients, and the
+lowest container id is computed again on every pass with the filter
+that fits the current timeout.
 trap_send_data() ignores datatimeout_fixed, as before.
 
 The label of the wait loop in finish_container() moves before the
@@ -30,24 +33,43 @@ trap_send_data() write it.
 Adds test_settimeout, which tests that TRAPCTL_SETTIMEOUT after the
 creation takes effect, that the sender waits for a reader that does
 not read (also after the timeout changed to TRAP_NO_WAIT) and goes on
-after the reader disconnects.
+after the reader disconnects, and that a client that connects after
+the change and stops reading does not stop the sender, while the
+first client gets all records and the stopped one loses some.
 
 Upstream-Status: Pending
 ---
- libtrap/src/ifc_tcpip.c          |  24 +++--
- libtrap/src/ifc_tcpip_internal.h |   3 +-
- libtrap/src/ifc_tls.c            |  24 +++--
- libtrap/src/ifc_tls_internal.h   |   3 +-
+ libtrap/src/ifc_tcpip.c          |  38 +++-
+ libtrap/src/ifc_tcpip_internal.h |   4 +-
+ libtrap/src/ifc_tls.c            |  38 +++-
+ libtrap/src/ifc_tls_internal.h   |   4 +-
  libtrap/src/trap.c               |   7 +-
  libtrap/tests/Makefile.am        |   5 +-
- libtrap/tests/test_settimeout.c  | 167 +++++++++++++++++++++++++++++++
- 7 files changed, 215 insertions(+), 18 deletions(-)
+ libtrap/tests/test_settimeout.c  | 376 +++++++++++++++++++++++++++++++
+ 7 files changed, 440 insertions(+), 32 deletions(-)
  create mode 100644 libtrap/tests/test_settimeout.c
 
 diff --git a/libtrap/src/ifc_tcpip.c b/libtrap/src/ifc_tcpip.c
-index 8d25b83..1d7ca4e 100644
+index 8d25b83..5f4735b 100644
 --- a/libtrap/src/ifc_tcpip.c
 +++ b/libtrap/src/ifc_tcpip.c
+@@ -1071,14 +1071,14 @@ calculate_sleep(uint64_t current_sleep)
+ }
+ 
+ static uint64_t
+-find_lowest_container_id(tcpip_sender_private_t *c)
++find_lowest_container_id(tcpip_sender_private_t *c, int blocking_only)
+ {
+    struct client_s *cl;
+    uint64_t lowest = -1;
+ 
+    pthread_mutex_lock(&c->client_list_mtx);
+    LIST_FOREACH(cl, &c->clients_list_head, entries) {
+-      if (cl->container_id < lowest) {
++      if (cl->container_id < lowest && (!blocking_only || cl->blocking)) {
+          lowest = cl->container_id;
+       }
+    }
 @@ -1101,6 +1101,9 @@ disconnect_client(tcpip_sender_private_t *c, client_t *cl)
        next = LIST_NEXT(cl_iterator, entries);
        if (cl_iterator == cl) {
@@ -80,25 +102,41 @@ index 8d25b83..1d7ca4e 100644
                    pthread_create(&cl->sender_thread_id, NULL, send_blocking_mode, client_thread_data);
                 } else {
                    pthread_create(&cl->sender_thread_id, NULL, send_non_blocking_mode, client_thread_data);
-@@ -1461,11 +1470,14 @@ finish_container(tcpip_sender_private_t *c, struct trap_mbuf_s *t_mbuf)
+@@ -1461,13 +1470,18 @@ finish_container(tcpip_sender_private_t *c, struct trap_mbuf_s *t_mbuf)
  {
     t_cont_write_header(t_mbuf->active, t_mbuf->to_send.head_);
     uint64_t current_sleep = 1;
 -    
 -   if ((c->timeout == TRAP_WAIT || (c->timeout == TRAP_HALFWAIT && c->connected_clients))  
+-      && c->lowest_container_id <= t_mbuf->to_send.tail_ 
+-      && (t_mbuf->to_send.head_ - t_mbuf->to_send.tail_ >= t_mbuf->to_send.size - 1) ) {
 +   int32_t timeout;
++   uint64_t lowest;
 +
-+repeat:
+ repeat:
+-      c->lowest_container_id = find_lowest_container_id(c); 
+-      if (c->lowest_container_id <= t_mbuf->to_send.tail_) {
 +   timeout = __atomic_load_n(&c->ctx->out_ifc_list[c->ifc_idx].datatimeout, __ATOMIC_RELAXED);
 +   if ((timeout == TRAP_WAIT || (timeout == TRAP_HALFWAIT && __sync_add_and_fetch(&c->connected_clients, 0))
 +         || __sync_add_and_fetch(&c->blocking_clients, 0))
-       && c->lowest_container_id <= t_mbuf->to_send.tail_ 
-       && (t_mbuf->to_send.head_ - t_mbuf->to_send.tail_ >= t_mbuf->to_send.size - 1) ) {
--repeat:
-       c->lowest_container_id = find_lowest_container_id(c); 
-       if (c->lowest_container_id <= t_mbuf->to_send.tail_) {
++      && (t_mbuf->to_send.head_ - t_mbuf->to_send.tail_ >= t_mbuf->to_send.size - 1) ) {
++      /* After a change to a non-waiting timeout, only the clients that connected in
++         the blocking mode are waited for. */
++      lowest = find_lowest_container_id(c, timeout != TRAP_WAIT && timeout != TRAP_HALFWAIT);
++      if (lowest <= t_mbuf->to_send.tail_) {
           if (c->is_terminated) {
-@@ -1827,7 +1839,7 @@ static void tcpip_sender_create_dump(void *priv, uint32_t idx, const char *path)
+             return;
+          }
+@@ -1635,7 +1649,7 @@ void tcpip_sender_terminate(void *priv)
+    }
+    
+    do {
+-      size_t lowest_container_id = find_lowest_container_id(c);
++      size_t lowest_container_id = find_lowest_container_id(c, 0);
+       if (lowest_container_id == c->t_mbuf.to_send.head_) {
+          break;
+       }
+@@ -1827,7 +1841,7 @@ static void tcpip_sender_create_dump(void *priv, uint32_t idx, const char *path)
                c->is_terminated,
                c->initialized,
                TCPIP_SOCKETTYPE_STR(c->socket_type),
@@ -107,7 +145,7 @@ index 8d25b83..1d7ca4e 100644
     fprintf(f, "Clients:\n");
     fprintf(f, "SD, Sent containers, sent messages, skipped messages, current container id:\n");
     pthread_mutex_lock(&c->client_list_mtx);
-@@ -1940,12 +1952,12 @@ int create_tcpip_sender_ifc(trap_ctx_priv_t *ctx, const char *params, trap_outpu
+@@ -1940,12 +1954,12 @@ int create_tcpip_sender_ifc(trap_ctx_priv_t *ctx, const char *params, trap_outpu
     t_cont_set_len(buffer_size);
  
     priv->ctx = ctx;
@@ -122,7 +160,7 @@ index 8d25b83..1d7ca4e 100644
     priv->autoflush_timestamp = get_cur_timestamp();
  
 diff --git a/libtrap/src/ifc_tcpip_internal.h b/libtrap/src/ifc_tcpip_internal.h
-index 22ec620..a0ad590 100644
+index 22ec620..b1a4a6f 100644
 --- a/libtrap/src/ifc_tcpip_internal.h
 +++ b/libtrap/src/ifc_tcpip_internal.h
 @@ -70,6 +70,7 @@ typedef struct client_s {
@@ -141,7 +179,7 @@ index 22ec620..a0ad590 100644
      uint32_t buffer_count; /**< Number of buffers used */
      uint32_t buffer_size; /**< Buffer size [bytes] */
  
-@@ -116,7 +118,6 @@ typedef struct tcpip_sender_private_s {
+@@ -116,13 +118,11 @@ typedef struct tcpip_sender_private_s {
      pthread_t accept_thr; /**< Pthread structure containing info about accept thread */
      pthread_t autoflush_thr; /**< Pthread to autoflush messages */
  
@@ -149,10 +187,33 @@ index 22ec620..a0ad590 100644
      uint32_t max_clients;
      struct trap_mbuf_s t_mbuf;
      uint64_t max_container_id;
+ 
+     uint32_t clients_waiting_for_connection;
+-    uint64_t lowest_container_id;
+     struct clients_head_s clients_list_head; /**< clients container list */
+     pthread_mutex_t client_list_mtx;
+ 
 diff --git a/libtrap/src/ifc_tls.c b/libtrap/src/ifc_tls.c
-index 08c3976..a2b99dd 100644
+index 08c3976..719d7fd 100644
 --- a/libtrap/src/ifc_tls.c
 +++ b/libtrap/src/ifc_tls.c
+@@ -1147,14 +1147,14 @@ calculate_sleep(uint64_t current_sleep)
+ }
+ 
+ static uint64_t
+-find_lowest_container_id(tls_sender_private_t *c)
++find_lowest_container_id(tls_sender_private_t *c, int blocking_only)
+ {
+    struct tlsclient_s *cl;
+    uint64_t lowest = -1;
+ 
+    pthread_mutex_lock(&c->client_list_mtx);
+    LIST_FOREACH(cl, &c->tlsclients_list_head, entries) {
+-      if (cl->container_id < lowest) {
++      if (cl->container_id < lowest && (!blocking_only || cl->blocking)) {
+          lowest = cl->container_id;
+       }
+    }
 @@ -1176,6 +1176,9 @@ static inline void disconnect_client(tls_sender_private_t *c, tlsclient_t *cl)
        next = LIST_NEXT(cl_iterator, entries);
        if (cl_iterator == cl) {
@@ -173,25 +234,32 @@ index 08c3976..a2b99dd 100644
        LIST_REMOVE(cl, entries);
        shutdown(cl->sd, SHUT_RDWR);
        close(cl->sd);
-@@ -1232,11 +1238,14 @@ finish_container(tls_sender_private_t *c, struct trap_mbuf_s *t_mbuf)
+@@ -1232,13 +1238,18 @@ finish_container(tls_sender_private_t *c, struct trap_mbuf_s *t_mbuf)
  {
     t_cont_write_header(t_mbuf->active, t_mbuf->to_send.head_);
     uint64_t current_sleep = 1;
 -    
 -   if ((c->timeout == TRAP_WAIT || (c->timeout == TRAP_HALFWAIT && c->connected_clients))  
+-      && c->lowest_container_id <= t_mbuf->to_send.tail_ 
+-      && (t_mbuf->to_send.head_ - t_mbuf->to_send.tail_ >= t_mbuf->to_send.size - 1) ) {
 +   int32_t timeout;
++   uint64_t lowest;
 +
-+repeat:
+ repeat:
+-      c->lowest_container_id = find_lowest_container_id(c); 
+-      if (c->lowest_container_id <= t_mbuf->to_send.tail_) {
 +   timeout = __atomic_load_n(&c->ctx->out_ifc_list[c->ifc_idx].datatimeout, __ATOMIC_RELAXED);
 +   if ((timeout == TRAP_WAIT || (timeout == TRAP_HALFWAIT && __sync_add_and_fetch(&c->connected_clients, 0))
 +         || __sync_add_and_fetch(&c->blocking_clients, 0))
-       && c->lowest_container_id <= t_mbuf->to_send.tail_ 
-       && (t_mbuf->to_send.head_ - t_mbuf->to_send.tail_ >= t_mbuf->to_send.size - 1) ) {
--repeat:
-       c->lowest_container_id = find_lowest_container_id(c); 
-       if (c->lowest_container_id <= t_mbuf->to_send.tail_) {
++      && (t_mbuf->to_send.head_ - t_mbuf->to_send.tail_ >= t_mbuf->to_send.size - 1) ) {
++      /* After a change to a non-waiting timeout, only the clients that connected in
++         the blocking mode are waited for. */
++      lowest = find_lowest_container_id(c, timeout != TRAP_WAIT && timeout != TRAP_HALFWAIT);
++      if (lowest <= t_mbuf->to_send.tail_) {
           if (c->is_terminated) {
-@@ -1586,7 +1595,10 @@ static void *accept_clients_thread(void *arg)
+             return;
+          }
+@@ -1586,7 +1597,10 @@ static void *accept_clients_thread(void *arg)
                 client_thread_data->arg = c;
                 client_thread_data->client = cl;
  
@@ -203,7 +271,16 @@ index 08c3976..a2b99dd 100644
                    pthread_create(&cl->sender_thread_id, NULL, send_blocking_mode, client_thread_data);
                 } else {
                    pthread_create(&cl->sender_thread_id, NULL, send_non_blocking_mode, client_thread_data);
-@@ -1877,7 +1889,7 @@ static void tls_sender_create_dump(void *priv, uint32_t idx, const char *path)
+@@ -1736,7 +1750,7 @@ void tls_sender_terminate(void *priv)
+    }
+    
+    do {
+-      size_t lowest_container_id = find_lowest_container_id(c);
++      size_t lowest_container_id = find_lowest_container_id(c, 0);
+       if (lowest_container_id == c->t_mbuf.to_send.head_) {
+          break;
+       }
+@@ -1877,7 +1891,7 @@ static void tls_sender_create_dump(void *priv, uint32_t idx, const char *path)
             c->buffer_size,
             c->is_terminated,
             c->initialized,
@@ -212,7 +289,7 @@ index 08c3976..a2b99dd 100644
     fprintf(f, "Clients:\n");
     fprintf(f, "SD, Sent containers, sent messages, skipped messages, current container id:\n");
     pthread_mutex_lock(&c->client_list_mtx);
-@@ -2012,11 +2024,11 @@ int create_tls_sender_ifc(trap_ctx_priv_t *ctx, const char *params, trap_output_
+@@ -2012,11 +2026,11 @@ int create_tls_sender_ifc(trap_ctx_priv_t *ctx, const char *params, trap_output_
     t_cont_set_len(buffer_size);
  
     priv->ctx = ctx;
@@ -226,7 +303,7 @@ index 08c3976..a2b99dd 100644
     priv->autoflush_timestamp = get_cur_timestamp();
     priv->keyfile = keyfile;
 diff --git a/libtrap/src/ifc_tls_internal.h b/libtrap/src/ifc_tls_internal.h
-index 28b98cb..0075456 100644
+index 28b98cb..9a08973 100644
 --- a/libtrap/src/ifc_tls_internal.h
 +++ b/libtrap/src/ifc_tls_internal.h
 @@ -72,6 +72,7 @@ typedef struct tlsclient_s {
@@ -245,7 +322,7 @@ index 28b98cb..0075456 100644
      uint32_t buffer_count;                  /**< Number of buffers used */
      uint32_t buffer_size;                   /**< Buffer size [bytes] */
  
-@@ -120,7 +122,6 @@ typedef struct tls_sender_private_s {
+@@ -120,13 +122,11 @@ typedef struct tls_sender_private_s {
      pthread_t accept_thr;                   /**< Pthread structure containing info about accept thread */
      pthread_t autoflush_thr;                /**< Pthread to autoflush messages */
  
@@ -253,6 +330,12 @@ index 28b98cb..0075456 100644
      uint32_t max_clients;
      struct trap_mbuf_s t_mbuf;
      uint64_t max_container_id;
+ 
+     uint32_t clients_waiting_for_connection;
+-    uint64_t lowest_container_id;
+     struct tlsclients_head_s tlsclients_list_head; /**< clients container list */
+     pthread_mutex_t client_list_mtx;
+ } tls_sender_private_t;
 diff --git a/libtrap/src/trap.c b/libtrap/src/trap.c
 index 3289777..4acbf77 100644
 --- a/libtrap/src/trap.c
@@ -310,10 +393,10 @@ index 62ccf07..cfc4413 100644
  
 diff --git a/libtrap/tests/test_settimeout.c b/libtrap/tests/test_settimeout.c
 new file mode 100644
-index 0000000..f1617e4
+index 0000000..97b98ad
 --- /dev/null
 +++ b/libtrap/tests/test_settimeout.c
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,376 @@
 +/**
 + * \file test_settimeout.c
 + * \brief Test that the current timeout of an output interface is used by the sender
@@ -324,6 +407,9 @@ index 0000000..f1617e4
 + *    when the client disconnects.
 + * 3. A client that connected under TRAP_WAIT is still waited for after the timeout
 + *    is changed to TRAP_NO_WAIT.
++ * 4. After such a change, a client that connects later and stops reading does not
++ *    stop the sender, the first client still gets its data, and the later client
++ *    loses records while it does not read (it sees a gap in the sequence).
 + */
 +
 +#include <stdio.h>
@@ -337,12 +423,25 @@ index 0000000..f1617e4
 +
 +#define MESSAGES 300000
 +#define MSG_SIZE 1000
++/* Records of test 4 sent while the second client does not read. The burst of 50 MB is above the
++   default maxima of tcp_rmem and tcp_wmem together, so no socket can absorb it. */
++#define BURST 50000
++#define TAIL 20 /* records of test 4 sent after the second client resumes */
++#define MARKER UINT64_MAX
 +
 +static trap_ctx_t *out_ctx;
-+static volatile uint64_t sent;
-+static volatile int done;
-+static volatile int stop;
++/* Shared between threads, accessed only atomically. */
++static uint64_t sent;
++static int done;
++static int stop;
++static int marker_seen; /* the reader thread has received the end marker */
++static uint64_t first_seq; /* the first record of the second client in test 4 */
++
 +static uint64_t limit; /* number of messages to send, 0 = until 'stop' */
++
++#define LOAD(x) __atomic_load_n(&(x), __ATOMIC_SEQ_CST)
++#define STORE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_SEQ_CST)
++#define ADD(x, v) __atomic_add_fetch(&(x), (v), __ATOMIC_SEQ_CST)
 +
 +static void __attribute__((noreturn)) fail(const char *msg)
 +{
@@ -356,13 +455,13 @@ index 0000000..f1617e4
 +
 +   (void) arg;
 +   memset(msg, 0, sizeof(msg));
-+   while (!stop && (limit == 0 || sent < limit)) {
++   while (!LOAD(stop) && (limit == 0 || LOAD(sent) < limit)) {
 +      if (trap_ctx_send(out_ctx, 0, msg, sizeof(msg)) != TRAP_E_OK) {
 +         fail("trap_ctx_send");
 +      }
-+      __sync_add_and_fetch(&sent, 1);
++      ADD(sent, 1);
 +   }
-+   __sync_lock_test_and_set(&done, 1);
++   STORE(done, 1);
 +   return NULL;
 +}
 +
@@ -371,26 +470,26 @@ index 0000000..f1617e4
 +{
 +   int i;
 +
-+   for (i = 0; i < sec * 10 && !done; i++) {
++   for (i = 0; i < sec * 10 && !LOAD(done); i++) {
 +      usleep(100000);
 +   }
-+   return done;
++   return LOAD(done);
 +}
 +
 +static void start_sender(pthread_t *thr, uint64_t count)
 +{
-+   sent = 0;
-+   done = 0;
-+   stop = 0;
++   STORE(sent, 0);
++   STORE(done, 0);
++   STORE(stop, 0);
 +   limit = count;
 +   if (pthread_create(thr, NULL, sender, NULL) != 0) {
 +      fail("pthread_create");
 +   }
 +}
 +
-+static void init_out(const char *name)
++static void init_out(const char *name, const char *ifc_spec)
 +{
-+   out_ctx = trap_ctx_init3(name, "test of the output timeout", 0, 1, "t:61234", name);
++   out_ctx = trap_ctx_init3(name, "test of the output timeout", 0, 1, ifc_spec, name);
 +   if (out_ctx == NULL || trap_ctx_get_last_error(out_ctx) != TRAP_E_OK) {
 +      fail("trap_ctx_init3 (output)");
 +   }
@@ -402,6 +501,101 @@ index 0000000..f1617e4
 +   if (trap_ctx_ifcctl(out_ctx, TRAPIFC_OUTPUT, 0, TRAPCTL_SETTIMEOUT, timeout) != TRAP_E_OK) {
 +      fail("TRAPCTL_SETTIMEOUT");
 +   }
++}
++
++static trap_ctx_t *init_in(const char *name, int timeout)
++{
++   trap_ctx_t *in_ctx = trap_ctx_init3(name, "reader", 1, 0, "t:localhost:61234", name);
++
++   if (in_ctx == NULL || trap_ctx_get_last_error(in_ctx) != TRAP_E_OK) {
++      fail("trap_ctx_init3 (input)");
++   }
++   trap_ctx_set_required_fmt(in_ctx, 0, TRAP_FMT_RAW, NULL);
++   if (trap_ctx_ifcctl(in_ctx, TRAPIFC_INPUT, 0, TRAPCTL_SETTIMEOUT, timeout) != TRAP_E_OK) {
++      fail("TRAPCTL_SETTIMEOUT (input)");
++   }
++   return in_ctx;
++}
++
++/* Send a record with a sequence number (MARKER ends the burst). */
++static void send_record(uint64_t seq)
++{
++   char msg[MSG_SIZE];
++
++   memset(msg, 0, sizeof(msg));
++   memcpy(msg, &seq, sizeof(seq));
++   if (trap_ctx_send(out_ctx, 0, msg, sizeof(msg)) != TRAP_E_OK) {
++      fail("trap_ctx_send");
++   }
++}
++
++/* Wait until 'count' clients are connected to the output interface, at most 10 s. */
++static void wait_clients(int count)
++{
++   int i;
++
++   for (i = 0; i < 100 && trap_ctx_get_client_count(out_ctx, 0) != count; i++) {
++      usleep(100000);
++   }
++   if (trap_ctx_get_client_count(out_ctx, 0) != count) {
++      fail("the client did not connect");
++   }
++}
++
++/* The first read of the second client, it connects the client. */
++static void *first_read(void *arg)
++{
++   trap_ctx_t *in_ctx = arg;
++   const void *data;
++   uint16_t size;
++   uint64_t seq;
++
++   if (trap_ctx_recv(in_ctx, 0, &data, &size) != TRAP_E_OK) {
++      fail("trap_ctx_recv (second client)");
++   }
++   memcpy(&seq, data, sizeof(seq));
++   STORE(first_seq, seq);
++   return NULL;
++}
++
++static void *burst_sender(void *arg)
++{
++   uint64_t i;
++
++   (void) arg;
++   for (i = 1; i <= BURST; i++) {
++      send_record(i);
++   }
++   send_record(MARKER);
++   trap_ctx_send_flush(out_ctx, 0);
++   return NULL;
++}
++
++/* Read records until the end marker, the first client must get exactly 0 to BURST before it. */
++static void *reader(void *arg)
++{
++   trap_ctx_t *in_ctx = arg;
++   const void *data;
++   uint16_t size;
++   uint64_t seq, next = 0;
++
++   while (!LOAD(marker_seen)) {
++      if (trap_ctx_recv(in_ctx, 0, &data, &size) != TRAP_E_OK) {
++         continue;
++      }
++      memcpy(&seq, data, sizeof(seq));
++      if (seq == MARKER) {
++         if (next != BURST + 1) {
++            fail("the first client got the end marker before all records");
++         }
++         STORE(marker_seen, 1);
++      } else if (seq != next) {
++         fail("the first client got an unexpected record");
++      } else {
++         next++;
++      }
++   }
++   return NULL;
 +}
 +
 +/*
@@ -417,14 +611,7 @@ index 0000000..f1617e4
 +   uint64_t last;
 +   int i = 0;
 +
-+   trap_ctx_t *in_ctx = trap_ctx_init3("test-settimeout-in", "reader", 1, 0, "t:localhost:61234", "test-settimeout-in");
-+   if (in_ctx == NULL || trap_ctx_get_last_error(in_ctx) != TRAP_E_OK) {
-+      fail("trap_ctx_init3 (input)");
-+   }
-+   trap_ctx_set_required_fmt(in_ctx, 0, TRAP_FMT_RAW, NULL);
-+   if (trap_ctx_ifcctl(in_ctx, TRAPIFC_INPUT, 0, TRAPCTL_SETTIMEOUT, 5000000) != TRAP_E_OK) {
-+      fail("TRAPCTL_SETTIMEOUT (input)");
-+   }
++   trap_ctx_t *in_ctx = init_in("test-settimeout-in", 5000000);
 +
 +   start_sender(&thr, 0);
 +   if (trap_ctx_recv(in_ctx, 0, &data, &size) != TRAP_E_OK) {
@@ -436,15 +623,15 @@ index 0000000..f1617e4
 +
 +   sleep(2);
 +   do {
-+      last = sent;
++      last = LOAD(sent);
 +      sleep(1);
-+   } while (last != sent && ++i < 30);
-+   if (done || last != sent) {
++   } while (last != LOAD(sent) && ++i < 30);
++   if (LOAD(done) || last != LOAD(sent)) {
 +      fail("the sender does not wait for the client that does not read");
 +   }
-+   printf("OK: %s: the sender waits for the client (%lu messages sent)\n", name, (unsigned long) sent);
++   printf("OK: %s: the sender waits for the client (%lu messages sent)\n", name, (unsigned long) LOAD(sent));
 +
-+   stop = 1;
++   STORE(stop, 1);
 +   trap_ctx_finalize(&in_ctx);
 +   if (!wait_done(20)) {
 +      fail("the sender does not go on after the client disconnected");
@@ -454,6 +641,108 @@ index 0000000..f1617e4
 +   printf("OK: %s: the sender goes on after the disconnect\n", name);
 +}
 +
++/*
++ * The first client connects under TRAP_WAIT and keeps reading. After the timeout is changed to
++ * TRAP_NO_WAIT, the second client connects, reads one record and pauses. A burst of numbered
++ * records follows with a small output ring, the first client must get all of it with the end
++ * marker while the second client is paused. Then the second client resumes and must see a gap.
++ */
++static void test_two_clients(void)
++{
++   pthread_t thr, rthr;
++   const void *data;
++   uint16_t size;
++   uint64_t seq, prev, last = BURST + TAIL;
++   int i, n, idle = 0, tail_timeouts = 0, gap = 0, caught_up = 0;
++
++   init_out("test-settimeout-4", "t:61234:buffer_count=4");
++   trap_ctx_t *in1 = init_in("test-settimeout-in1", 1000000);
++   trap_ctx_t *in2;
++   STORE(marker_seen, 0);
++
++   /* The first client connects (in blocking mode, the timeout is TRAP_WAIT) and reads. */
++   if (pthread_create(&rthr, NULL, reader, in1) != 0) {
++      fail("pthread_create");
++   }
++   wait_clients(1);
++   set_out_timeout(TRAP_NO_WAIT);
++
++   /* The second client is created after the change, it reads one record and pauses. */
++   in2 = init_in("test-settimeout-in2", 5000000);
++   if (pthread_create(&thr, NULL, first_read, in2) != 0) {
++      fail("pthread_create");
++   }
++   wait_clients(2);
++   send_record(0);
++   trap_ctx_send_flush(out_ctx, 0);
++   pthread_join(thr, NULL);
++   prev = LOAD(first_seq);
++   if (trap_ctx_ifcctl(in2, TRAPIFC_INPUT, 0, TRAPCTL_SETTIMEOUT, 3000000) != TRAP_E_OK) {
++      fail("TRAPCTL_SETTIMEOUT (input)");
++   }
++
++   /* The burst, the first client must get it with the end marker. */
++   if (pthread_create(&thr, NULL, burst_sender, NULL) != 0) {
++      fail("pthread_create");
++   }
++   for (i = 0; i < 300 && !LOAD(marker_seen); i++) {
++      usleep(100000);
++   }
++   if (!LOAD(marker_seen)) {
++      fail("the first client does not get the end of the burst while the second client does not read");
++   }
++   pthread_join(thr, NULL);
++   pthread_join(rthr, NULL);
++
++   /* The second client resumes and reads what it can get, until its connection is idle. */
++   for (n = 0; n < BURST + TAIL + 100 && !idle; n++) {
++      if (trap_ctx_recv(in2, 0, &data, &size) != TRAP_E_OK) {
++         idle = 1;
++         continue;
++      }
++      memcpy(&seq, data, sizeof(seq));
++      if (seq != MARKER) {
++         if (seq <= prev) {
++            fail("the second client got a repeated or an older record");
++         }
++         gap |= (seq > prev + 1);
++         prev = seq;
++      }
++   }
++
++   /* A few more records, the second client must get them. */
++   for (i = 1; i <= TAIL; i++) {
++      send_record(BURST + i);
++   }
++   trap_ctx_send_flush(out_ctx, 0);
++   for (n = 0; n < BURST + TAIL + 100 && tail_timeouts < 10 && !caught_up; n++) {
++      if (trap_ctx_recv(in2, 0, &data, &size) != TRAP_E_OK) {
++         tail_timeouts++;
++         continue;
++      }
++      memcpy(&seq, data, sizeof(seq));
++      if (seq != MARKER) {
++         if (seq <= prev) {
++            fail("the second client got a repeated or an older record");
++         }
++         gap |= (seq > prev + 1);
++         prev = seq;
++         caught_up = (seq == last);
++      }
++   }
++   if (!caught_up) {
++      fail("the second client does not get the last record");
++   }
++   if (!gap) {
++      fail("the second client has no gap, the test did not fill the output ring");
++   }
++   printf("OK: no wait for a later client, the first client got the burst, the second one has a gap\n");
++
++   trap_ctx_finalize(&in1);
++   trap_ctx_finalize(&in2);
++   trap_ctx_finalize(&out_ctx);
++}
++
 +int main(void)
 +{
 +   pthread_t thr;
@@ -461,7 +750,7 @@ index 0000000..f1617e4
 +   setvbuf(stdout, NULL, _IONBF, 0);
 +
 +   /* Test 1: no client, the timeout set after the creation */
-+   init_out("test-settimeout-1");
++   init_out("test-settimeout-1", "t:61234");
 +   set_out_timeout(TRAP_HALFWAIT);
 +   start_sender(&thr, MESSAGES);
 +   if (!wait_done(20)) {
@@ -472,13 +761,16 @@ index 0000000..f1617e4
 +   printf("OK: no wait without a client\n");
 +
 +   /* Test 2: TRAP_HALFWAIT, the client stops reading, then disconnects */
-+   init_out("test-settimeout-2");
++   init_out("test-settimeout-2", "t:61234");
 +   set_out_timeout(TRAP_HALFWAIT);
 +   test_stopped_client("halfwait", TRAP_WAIT);
 +
 +   /* Test 3: the client connects under TRAP_WAIT, the timeout changes to TRAP_NO_WAIT */
-+   init_out("test-settimeout-3");
++   init_out("test-settimeout-3", "t:61234");
 +   test_stopped_client("no wait after connect", TRAP_NO_WAIT);
++
++   /* Test 4: a blocking client and a later non-blocking client that stops reading */
++   test_two_clients();
 +   return 0;
 +}
 -- 
