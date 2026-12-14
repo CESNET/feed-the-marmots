@@ -34,9 +34,11 @@ define Package/marmotd
   EXTRA_DEPENDS:=!nlbwmon (>=0)
 endef
 
-# TODO: update the description
 define Package/marmotd/description
-  Simple network monitoring daemon
+  Marmot is a monitoring daemon for small networks.
+  It discovers devices, tracks per-device traffic and monitors link
+  status and router resource usage. It writes alerts to the system log
+  and can send notifications via configured channels.
 endef
 
 define Package/marmotd/conffiles
