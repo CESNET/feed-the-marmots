@@ -2,31 +2,21 @@ name: pre-commit
 on:
   push:
 
-env:
-  DEBIAN_FRONTEND: noninteractive
-
 jobs:
   pre-commit:
-    runs-on: [self-hosted, linux, x64, marmot-runner]
-    container: ubuntu:26.04
+    runs-on: ubuntu-latest
     steps:
-      - name: Install tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv
-
       - uses: actions/checkout@v7
 
-      # The checkout is owned by the runner's user, not root.
-      - name: Trust the checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
 
-      # actions/setup-python has no builds for this image.
       - name: Install dev dependencies
         run: |
-          python3 -m venv /opt/venv
-          /opt/venv/bin/pip install -r requirements.dev.txt
-          echo /opt/venv/bin >> "$GITHUB_PATH"
+          python -m pip install --upgrade pip
+          pip install -r requirements.dev.txt
 
       - name: Run pre-commit
         run: pre-commit run --all-files
