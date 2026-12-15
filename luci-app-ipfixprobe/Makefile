@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=luci-app-ipfixprobe
 PKG_VERSION:=0.4
 PKG_SOURCE_DATE:=2026-10-07
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_MAINTAINER:=Tomas Cejka <cejkat@cesnet.cz>
 PKG_LICENSE:=GPL-3.0
@@ -18,6 +18,7 @@ define Package/luci-app-ipfixprobe
 	URL:=https://github.com/CESNET/NEMEA-OpenWrt
 	MAINTAINER:=Tomas Cejka <cejkat@cesnet.cz>
 	DEPENDS:=+ipfixprobe +luci-base
+	PKGARCH:=all
 endef
 
 define Package/luci-app-ipfixprobe/description
